@@ -1,5 +1,6 @@
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest import mock
 from uuid import uuid4
 
@@ -9,6 +10,29 @@ from ui.runtime import AgentRunWorker
 
 
 class RuntimeSessionCoordinationTests(unittest.IsolatedAsyncioTestCase):
+    def test_leaving_a_fresh_draft_registers_the_chat_for_return(self):
+        with TemporaryDirectory() as directory:
+            worker = AgentRunWorker()
+            self.addCleanup(worker._close_event_loop)
+            worker.store = SessionStore(Path(directory) / "session.json")
+            worker.config = mock.Mock(checkpoint_backend="sqlite")
+            worker.tool_registry = mock.Mock(checkpoint_info={"resolved_backend": "sqlite"})
+            draft = worker.store.new_session("sqlite", "test.sqlite", project_path=directory, persisted=False)
+            worker.current_session = draft
+            worker.store.save_active_session(draft)
+            self.assertIsNone(worker.store.get_session(draft.session_id))
+            errors = []
+            worker.initialization_failed.connect(errors.append)
+            with mock.patch.object(worker.store, "save_active_session", side_effect=OSError("disk full")):
+                worker.new_session(draft.session_id)
+            self.assertEqual(errors, ["disk full"])
+            self.assertIs(worker.current_session, draft)
+            self.assertFalse(draft.is_persisted)
+            with mock.patch.object(worker, "_emit_session_payload", new_callable=mock.AsyncMock):
+                worker.new_session(draft.session_id)
+            self.assertEqual([s.session_id for s in worker.store.list_sessions()], [draft.session_id])
+            self.assertNotEqual(worker.current_session.session_id, draft.session_id)
+
     def _session_snapshot(self, project_path: Path) -> SessionSnapshot:
         return SessionSnapshot(
             session_id="session-1",

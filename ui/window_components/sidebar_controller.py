@@ -33,18 +33,25 @@ class SidebarController:
             self.window.is_busy
             or self.window.awaiting_approval
             or self.window.awaiting_user_choice
+            or self.window._session_navigation_pending
+            or not self.window._input_enabled
             or not session_id
             or session_id == self.window.active_session_id
         ):
             return
-        self.window.composer.set_history_session(session_id)
+        draft_session_id = self._begin_navigation()
         self.window.current_turn = None
-        self.window._clear_draft_image_attachments()
         self.window._clear_composer_notice()
         self.window._set_session_cache_hit_tokens(0)
         self.window._clear_user_choice_request()
         self.window._show_transient_status_message("Switching chat…")
-        self.window.controller.switch_session(session_id)
+        self.window.controller.switch_session(session_id, draft_session_id=draft_session_id)
+
+    def _begin_navigation(self) -> str:
+        window = self.window
+        window._session_navigation_pending = True
+        window._refresh_submit_controls()
+        return window.active_session_id if window._composer_has_request_content() else ""
 
     def request_delete_session(self, session_id: str) -> None:
         if not session_id or self.window.is_busy or self.window.awaiting_approval or self.window.awaiting_user_choice:
@@ -83,28 +90,29 @@ class SidebarController:
         self.window.controller.delete_project(project_path)
 
     def new_session(self) -> None:
-        if self.window.is_busy or self.window.awaiting_user_choice:
+        if self.window._session_navigation_pending:
+            return
+        if self.window.is_busy or self.window.awaiting_user_choice or self.window.awaiting_approval:
             QMessageBox.information(self.window, "Busy", "Wait for the current run to finish before starting a new session.")
             return
-        pending_key = "__pending_new_session__"
-        self.window.composer.clear_history_for_session(pending_key)
-        self.window.composer.set_history_session(pending_key)
-        self.window.composer.reset_history_navigation()
+        if not self.window._input_enabled:
+            return
+        draft_session_id = self._begin_navigation()
         self.window.current_turn = None
         self.window.transcript.clear_transcript()
-        self.window._clear_draft_image_attachments()
         self.window._clear_composer_notice()
         self.window._set_session_cache_hit_tokens(0)
         self.window._clear_user_choice_request()
         self.window._clear_approval_request()
-        self.window.controller.new_session()
-        self.window._show_transient_status_message("Created a new session")
+        self.window.controller.new_session(draft_session_id=draft_session_id)
+        self.window._show_transient_status_message("Creating a new chat…")
 
     def open_new_project(self) -> None:
-        if self.window.is_busy or self.window.awaiting_user_choice:
+        if self.window._session_navigation_pending:
+            return
+        if self.window.is_busy or self.window.awaiting_user_choice or self.window.awaiting_approval:
             QMessageBox.information(self.window, "Busy", "Wait for the current run to finish before changing the project directory.")
             return
-
         dir_path = QFileDialog.getExistingDirectory(
             self.window,
             "Select Project Directory",
@@ -116,14 +124,11 @@ class SidebarController:
         self.window._show_transient_status_message(f"Switching project to: {dir_path}")
         os.chdir(dir_path)
 
-        pending_key = "__pending_project_switch__"
-        self.window.composer.clear_history_for_session(pending_key)
-        self.window.composer.set_history_session(pending_key)
-        self.window.composer.reset_history_navigation()
+        draft_session_id = self._begin_navigation()
         self.window.current_turn = None
         self.window.transcript.clear_transcript()
         self.window._set_session_cache_hit_tokens(0)
         self.window._clear_user_choice_request()
         self.window._clear_approval_request()
         self.window._set_status_visual("Creating a new chat for the selected folder…", busy=True)
-        self.window.controller.reinitialize(force_new_session=True)
+        self.window.controller.reinitialize(force_new_session=True, draft_session_id=draft_session_id)

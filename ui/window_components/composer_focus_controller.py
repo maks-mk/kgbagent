@@ -46,7 +46,9 @@ class ComposerFocusController(QObject):
             event_type = event.type()
             if event_type in (QEvent.FocusIn, QEvent.MouseButtonRelease, QEvent.WindowActivate, QEvent.Hide):
                 # Keyboard navigation should still allow controls to receive focus.
-                if event_type != QEvent.FocusIn or event.reason() not in (Qt.TabFocusReason, Qt.BacktabFocusReason):
+                if event_type == QEvent.FocusIn and event.reason() in (Qt.TabFocusReason, Qt.BacktabFocusReason):
+                    self._timer.stop()
+                else:
                     self.schedule()
             elif event_type == QEvent.Show and watched is self.window:
                 self.schedule()

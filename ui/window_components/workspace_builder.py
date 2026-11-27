@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from itertools import pairwise
 
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QActionGroup
@@ -52,6 +53,7 @@ class WorkspaceBuildResult:
     composer_pill: QFrame
     composer_attachments_strip: ImageAttachmentStripWidget
     composer_notice_label: QLabel
+    composer_limit_label: QLabel
     composer: ComposerTextEdit
     attach_button: QToolButton
     attach_menu: QMenu
@@ -208,7 +210,14 @@ class WorkspaceBuilder:
         composer_notice_label.setVisible(False)
         pill_layout.addWidget(composer_notice_label)
 
+        composer_limit_label = QLabel()
+        composer_limit_label.setObjectName("ComposerLimitLabel")
+        composer_limit_label.setWordWrap(True)
+        composer_limit_label.hide()
+        pill_layout.addWidget(composer_limit_label)
+
         composer = ComposerTextEdit()
+        composer.setTabChangesFocus(True)
         composer.setPlaceholderText("Describe your task, attach context, or type @ to add files…")
         composer.setAccessibleName("Composer")
         composer.setAccessibleDescription("Write a request for the agent")
@@ -230,6 +239,7 @@ class WorkspaceBuilder:
         attach_button.setIcon(_fa_icon("fa5s.plus", color=TEXT_MUTED, size=12))
         attach_button.setIconSize(QSize(12, 12))
         attach_button.setFixedSize(28, 28)
+        attach_button.setFocusPolicy(Qt.StrongFocus)
         attach_button.setObjectName("ComposerAttachButton")
         attach_button.setToolTip(COMPOSER_ATTACH_TOOLTIP)
         attach_button.setAccessibleName("Add attachments")
@@ -249,7 +259,7 @@ class WorkspaceBuilder:
         model_chip.setToolButtonStyle(Qt.ToolButtonTextOnly)
         model_chip.setText("Model")
         model_chip.setCursor(Qt.PointingHandCursor)
-        model_chip.setFocusPolicy(Qt.NoFocus)
+        model_chip.setFocusPolicy(Qt.StrongFocus)
         model_chip.setAccessibleName("Model selector")
         model_chip.setAccessibleDescription("Select the active model profile")
         model_chip_menu = QMenu(model_chip)
@@ -271,7 +281,7 @@ class WorkspaceBuilder:
         reasoning_chip.setToolButtonStyle(Qt.ToolButtonTextOnly)
         reasoning_chip.setText("Reasoning")
         reasoning_chip.setCursor(Qt.PointingHandCursor)
-        reasoning_chip.setFocusPolicy(Qt.NoFocus)
+        reasoning_chip.setFocusPolicy(Qt.StrongFocus)
         reasoning_chip.setAccessibleName("Reasoning level selector")
         reasoning_chip.setAccessibleDescription("Select the reasoning level for the active model")
         reasoning_chip.setProperty("chipPosition", "right")
@@ -302,7 +312,7 @@ class WorkspaceBuilder:
         open_settings_inline_button = QPushButton("Open Settings")
         open_settings_inline_button.setObjectName("ComposerOpenSettingsButton")
         open_settings_inline_button.setVisible(False)
-        open_settings_inline_button.setFocusPolicy(Qt.NoFocus)
+        open_settings_inline_button.setFocusPolicy(Qt.StrongFocus)
         control_row.addWidget(open_settings_inline_button, 0, Qt.AlignVCenter)
 
         cache_hit_label = QLabel("Cache Hit: 0")
@@ -349,6 +359,12 @@ class WorkspaceBuilder:
         stop_action_button.setVisible(False)
         control_row.addWidget(stop_action_button, 0, Qt.AlignVCenter)
         pill_layout.addLayout(control_row)
+        tab_order = (
+            composer, attach_button, model_chip, reasoning_chip, open_settings_inline_button,
+            chat_only_switch, send_button, stop_action_button,
+        )
+        for first, second in pairwise(tab_order):
+            QWidget.setTabOrder(first, second)
 
         outer_layout.addWidget(composer_pill)
         composer_shell.addWidget(composer_container, 1)
@@ -391,6 +407,7 @@ class WorkspaceBuilder:
             composer_pill=composer_pill,
             composer_attachments_strip=composer_attachments_strip,
             composer_notice_label=composer_notice_label,
+            composer_limit_label=composer_limit_label,
             composer=composer,
             attach_button=attach_button,
             attach_menu=attach_menu,

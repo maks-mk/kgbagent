@@ -71,7 +71,11 @@ class RuntimeSessionCoordinator:
         if not self.worker.current_session or self.worker.current_session.is_persisted:
             return False
         self.worker.current_session.is_persisted = True
-        self.worker.store.save_active_session(self.worker.current_session, touch=False, set_active=True)
+        try:
+            self.worker.store.save_active_session(self.worker.current_session, touch=False, set_active=True)
+        except Exception:
+            self.worker.current_session.is_persisted = False
+            raise
         return True
 
     def try_change_workdir(self, target_project_path: str) -> tuple[bool, str]:

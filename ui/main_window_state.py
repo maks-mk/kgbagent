@@ -3,7 +3,9 @@ from __future__ import annotations
 import time
 
 from PySide6.QtCore import QTimer
+from PySide6.QtGui import QTextCursor
 
+from core.input_sanitizer import DEFAULT_USER_INPUT_LIMIT, sanitize_user_text
 from core.multimodal import (
     import_image_attachment_from_file,
     import_image_attachment_from_qimage,
@@ -31,6 +33,36 @@ class StreamEventRouter:
 class ComposerStateController:
     def __init__(self, window) -> None:
         self.window = window
+        self._drafts: dict[str, tuple[str, list[dict]]] = {}
+        self.excess_characters = 0
+
+    def switch_draft(self, previous_id: str, session_id: str) -> None:
+        window = self.window
+        text = window.composer.toPlainText()
+        if previous_id and (text or window.draft_image_attachments):
+            self._drafts[previous_id] = (text, window.draft_image_attachments)
+        text, window.draft_image_attachments = self._drafts.pop(session_id, ("", []))
+        window.composer.setPlainText(text)
+        window.composer.moveCursor(QTextCursor.MoveOperation.End)
+        self.refresh_draft_attachments()
+
+    def discard_unlisted_drafts(self, sessions: list[dict]) -> None:
+        listed = {item["session_id"] for item in sessions if item.get("session_id")}
+        for session_id in self._drafts.keys() - listed:
+            del self._drafts[session_id]
+
+    def on_text_changed(self) -> None:
+        text = self.window.composer.toPlainText()
+        excess = 0
+        if len(text) > DEFAULT_USER_INPUT_LIMIT:
+            excess = sanitize_user_text(text).excess_characters
+        if excess != self.excess_characters:
+            self.excess_characters = excess
+            unit = "character" if excess == 1 else "characters"
+            label = self.window.composer_limit_label
+            label.setText(f"Remove {excess:,} {unit} to send (limit {DEFAULT_USER_INPUT_LIMIT:,})." if excess else "")
+            label.setVisible(bool(excess))
+        self.window._refresh_submit_controls()
 
     def queue_height_sync(self, *_args) -> None:
         if self.window._composer_height_sync_pending:
@@ -277,7 +309,6 @@ class RunStatusController:
         self.window.composer.reset_history_navigation()
         self.window.current_turn = None
         self.window.transcript.clear_transcript()
-        self.window._clear_draft_image_attachments()
         self.window._clear_composer_notice()
         self.window._clear_user_choice_request()
         self.window._clear_approval_request()

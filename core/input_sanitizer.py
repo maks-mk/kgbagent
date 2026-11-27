@@ -14,6 +14,7 @@ class SanitizedUserInput:
     original_length: int
     removed_control_chars: int = 0
     truncated: bool = False
+    excess_characters: int = 0
 
     @property
     def changed(self) -> bool:
@@ -43,16 +44,16 @@ def sanitize_user_text(raw_text: str, *, max_chars: int = DEFAULT_USER_INPUT_LIM
         cleaned_chars.append(char)
 
     cleaned = "".join(cleaned_chars).strip()
-    truncated = False
-    if len(cleaned) > max_chars:
+    excess = max(0, len(cleaned) - max_chars)
+    if excess:
         cleaned = cleaned[:max_chars].rstrip()
-        truncated = True
 
     return SanitizedUserInput(
         text=cleaned,
         original_length=original_length,
         removed_control_chars=removed_control_chars,
-        truncated=truncated,
+        truncated=bool(excess),
+        excess_characters=excess,
     )
 
 

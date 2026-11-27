@@ -91,6 +91,7 @@ class FakeController(QObject):
         self.resume_calls: list[tuple[bool, bool]] = []
         self.resume_choice_calls: list[str] = []
         self.new_session_calls = 0
+        self.retained_draft_sessions = []
         self.switch_session_calls: list[str] = []
         self.delete_session_calls: list[str] = []
         self.delete_project_calls: list[str] = []
@@ -114,11 +115,13 @@ class FakeController(QObject):
     def resume_user_choice(self, chosen: str):
         self.resume_choice_calls.append(chosen)
 
-    def new_session(self):
+    def new_session(self, draft_session_id=""):
         self.new_session_calls += 1
+        self.retained_draft_sessions.append(draft_session_id)
 
-    def switch_session(self, session_id: str):
+    def switch_session(self, session_id: str, draft_session_id=""):
         self.switch_session_calls.append(session_id)
+        self.retained_draft_sessions.append(draft_session_id)
 
     def delete_session(self, session_id: str):
         self.delete_session_calls.append(session_id)
@@ -132,8 +135,9 @@ class FakeController(QObject):
     def save_profiles(self, config_payload: dict):
         self.save_profiles_calls.append(config_payload)
 
-    def reinitialize(self, force_new_session: bool = False):
+    def reinitialize(self, force_new_session: bool = False, draft_session_id=""):
         self.reinitialize_calls.append(force_new_session)
+        self.retained_draft_sessions.append(draft_session_id)
 
     def set_tool_enabled(self, name: str, enabled: bool):
         self.set_tool_enabled_calls.append((name, enabled))
@@ -287,6 +291,32 @@ class GuiUxTests(unittest.TestCase):
         self._wait_for_gui(20)
 
         self.assertTrue(self.window.composer.hasFocus())
+
+    def test_tab_visits_visible_composer_controls_in_both_directions(self):
+        self._show_ready_window()
+        w = self.window
+        payload = self._snapshot_payload()
+        payload["model_profiles"]["profiles"][0].update(model="gpt-5.6", base_url="https://api.openai.com/v1")
+        self.controller.session_changed.emit(payload)
+        w.composer.setPlainText("keep the draft")
+        self._wait_for_gui(20)
+        w.activateWindow()
+        w.composer.setFocus()
+        self.assertTrue(QTest.qWaitForWindowActive(w))
+        self.assertTrue(w.composer.hasFocus())
+        controls = [w.composer, w.attach_button, w.model_chip, w.reasoning_chip, w.chat_only_switch, w.send_button]
+        for key, targets in ((Qt.Key_Tab, controls[1:]), (Qt.Key_Backtab, controls[-2::-1])):
+            for target in targets:
+                QTest.keyClick(QApplication.focusWidget(), key)
+                self._wait_for_gui(10)
+                self.assertIs(QApplication.focusWidget(), target, f"{key.name} to {target.accessibleName()}")
+        self.assertEqual(w.composer.toPlainText(), "keep the draft")
+        payload["model_profiles"] = {"active_profile": None, "profiles": []}
+        self.controller.session_changed.emit(payload)
+        self._wait_for_gui(20)
+        QTest.keyClick(w.composer, Qt.Key_Tab)
+        QTest.keyClick(w.attach_button, Qt.Key_Tab)
+        self.assertIs(QApplication.focusWidget(), w.open_settings_inline_button)
 
     def test_composer_regains_focus_after_send_and_run_completion(self):
         self._show_ready_window()
@@ -1651,21 +1681,38 @@ class GuiUxTests(unittest.TestCase):
 
         self.assertEqual(self.controller.start_calls[0]["text"], "Вставка: из буфера + вручную")
 
-    def test_submit_request_sanitizes_and_truncates_input_before_runtime(self):
+    def test_over_limit_draft_is_preserved_until_it_fits(self):
         self.window._handle_initialized(self._snapshot_payload())
-        raw_text = "  start\x00" + ("x" * 10_050)
-        self.window.composer.setPlainText(raw_text)
+        w = self.window
+        prefix = "  start\x00"
+        draft = prefix + ("x" * 10_050)
+        w.composer.setPlainText(draft)
+        self.assertFalse(w.composer_limit_label.isHidden())
+        self.assertIn("Remove 55 characters", w.composer_limit_label.text())
+        self.assertFalse(w.send_button.isEnabled())
+        w.send_button.click()
+        self._press_composer_key(Qt.Key_Return)
+        self.assertEqual(self.controller.start_calls, [])
+        self.assertEqual(w.composer.toPlainText(), draft)
 
-        self.window._submit_request()
+        w.composer.setPlainText(draft[:-55])
+        self.assertTrue(w.composer_limit_label.isHidden())
+        self.assertTrue(w.send_button.isEnabled())
+        self._press_composer_key(Qt.Key_Return)
+        self.assertEqual(self.controller.start_calls[0]["text"], "start" + "x" * 9_995)
+        self.assertIn("Removed unsupported control characters", w.composer_notice_label.text())
 
-        self.assertEqual(len(self.controller.start_calls), 1)
-        payload = self.controller.start_calls[0]
-        self.assertEqual(len(payload["text"]), 10_000)
-        self.assertNotIn("\x00", payload["text"])
-        self.assertTrue(payload["text"].startswith("start"))
-        self.assertFalse(self.window.composer_notice_label.isHidden())
-        self.assertIn("Removed unsupported control characters", self.window.composer_notice_label.text())
-        self.assertIn("truncated to 10000 characters", self.window.composer_notice_label.text())
+    def test_custom_choice_cannot_submit_an_over_limit_draft(self):
+        self.window._handle_initialized(self._snapshot_payload())
+        self.window._handle_user_choice_request({"allow_custom_text": True, "question": "Choose"})
+        self.window.composer.setPlainText("x" * 10_001)
+        self._press_composer_key(Qt.Key_Return)
+        self.assertFalse(self.window.send_button.isEnabled())
+        self.assertEqual(self.controller.resume_choice_calls, [])
+        self.assertTrue(self.window.awaiting_user_choice)
+        self.window.composer.setPlainText("custom answer")
+        self._press_composer_key(Qt.Key_Return)
+        self.assertEqual(self.controller.resume_choice_calls, ["custom answer"])
 
     def test_send_button_keeps_visible_disabled_icon_until_input_exists(self):
         self.window._handle_initialized(self._snapshot_payload())
@@ -4191,6 +4238,57 @@ class GuiUxTests(unittest.TestCase):
         self.window.sidebar._emit_clicked_session(index)
 
         self.assertEqual(self.controller.switch_session_calls, ["session-older"])
+
+    def test_switch_restores_each_draft_and_keeps_it_through_chat_reset(self):
+        w = self.window
+        first = self._snapshot_payload()
+        second = dict(first, active_session_id="session-older")
+        self.controller.initialized.emit(first)
+        w.composer.setPlainText("first draft")
+        w._import_image_files([self._make_test_image_file()])
+        attachments = list(w.draft_image_attachments)
+        self.assertEqual(len(attachments), 1)
+        w._switch_session(second["active_session_id"])
+        self.assertEqual(self.controller.retained_draft_sessions, [first["active_session_id"]])
+        self.assertFalse(w.send_button.isEnabled())
+        w._submit_request()
+        self.assertEqual(self.controller.start_calls, [])
+        self.controller.event_emitted.emit(StreamEvent("chat_reset", {}))
+        self.controller.session_changed.emit(second)
+        self.assertEqual(w.composer.toPlainText(), "")
+        self.assertEqual(w.draft_image_attachments, [])
+        w.composer.setPlainText("second draft")
+        w._switch_session(first["active_session_id"])
+        self.controller.session_changed.emit(first)
+        self.controller.session_changed.emit(first)
+        self.controller.event_emitted.emit(StreamEvent("chat_reset", {}))
+        self.assertEqual(w.composer.toPlainText(), "first draft")
+        self.assertEqual(w.draft_image_attachments, attachments)
+        self.assertFalse(w.composer_attachments_strip.isHidden())
+        w.send_button.click()
+        self.assertEqual(self.controller.start_calls[0]["attachments"], attachments)
+        self.controller.busy_changed.emit(False)
+        w._switch_session(second["active_session_id"])
+        self.controller.session_changed.emit(second)
+        self.assertEqual(w.composer.toPlainText(), "second draft")
+        w._switch_session(first["active_session_id"])
+        self.controller.session_changed.emit(first)
+        self.assertEqual(w.composer.toPlainText(), "")
+        self.assertEqual(w.draft_image_attachments, [])
+
+    def test_failed_switch_keeps_current_draft_editable(self):
+        w = self.window
+        payload = self._snapshot_payload()
+        self.controller.initialized.emit(payload)
+        w.composer.setPlainText("draft in original chat")
+        w._switch_session("session-older")
+        self.controller.session_changed.emit(payload)
+        self.assertFalse(w.send_button.isEnabled())
+        with mock.patch.object(agent_cli.QMessageBox, "critical"):
+            self.controller.initialization_failed.emit("Could not open the selected chat.")
+        self.assertTrue(w.send_button.isEnabled())
+        self.assertEqual(w.active_session_id, payload["active_session_id"])
+        self.assertEqual(w.composer.toPlainText(), "draft in original chat")
 
     def test_sidebar_marks_active_project_group(self):
         payload = self._snapshot_payload()

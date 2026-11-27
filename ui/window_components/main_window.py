@@ -99,6 +99,7 @@ class MainWindow(QMainWindow):
         self.current_turn = None
         self.current_snapshot: dict | None = None
         self.active_session_id = ""
+        self._session_navigation_pending = False
         self._model_settings_window = None
         self._settings_dialog_factory = settings_dialog_factory
         self._settings_open = False
@@ -223,6 +224,7 @@ class MainWindow(QMainWindow):
         self.composer_pill = refs.composer_pill
         self.composer_attachments_strip = refs.composer_attachments_strip
         self.composer_notice_label = refs.composer_notice_label
+        self.composer_limit_label = refs.composer_limit_label
         self.composer = refs.composer
         self.attach_button = refs.attach_button
         self.attach_menu = refs.attach_menu
@@ -280,7 +282,7 @@ class MainWindow(QMainWindow):
         self.composer.image_pasted.connect(self._handle_pasted_image)
         self.composer.image_files_pasted.connect(self._handle_pasted_image_files)
         self.composer.textChanged.connect(self._queue_composer_height_sync)
-        self.composer.textChanged.connect(self._refresh_submit_controls)
+        self.composer.textChanged.connect(self._composer_state.on_text_changed)
         self.composer.document().documentLayout().documentSizeChanged.connect(self._queue_composer_height_sync)
         self.composer_attachments_strip.attachment_remove_requested.connect(self._remove_draft_attachment)
         self.approval_card.decision_made.connect(self._handle_inline_approval_decision)
@@ -358,7 +360,7 @@ class MainWindow(QMainWindow):
         self._composer_state.handle_pasted_image_files(file_paths)
 
     def _refresh_submit_controls(self, *_args) -> None:
-        self._set_input_enabled(True)
+        self._set_input_enabled(self._input_enabled)
 
     def _update_send_button_visual(self, can_send: bool) -> None:
         icon_color = SURFACE_BG if can_send else TEXT_MUTED
@@ -606,6 +608,7 @@ class MainWindow(QMainWindow):
         # Remember the baseline so the input state can be recomputed when the
         # Settings panel opens or closes without the caller passing it again.
         self._input_enabled = bool(enabled)
+        enabled = enabled and not self._session_navigation_pending
         has_pending_interrupt = self.awaiting_approval or self.awaiting_user_choice
         # While the Settings panel is open the main window must not accept
         # input: the composer and the sidebar are disabled even though the
@@ -622,6 +625,7 @@ class MainWindow(QMainWindow):
             can_edit
             and self._has_active_model
             and self._composer_has_request_content()
+            and not self._composer_state.excess_characters
             and not self._request_blocked_by_image_capability()
         )
         attach_enabled = enabled and not settings_open and not has_pending_interrupt and not self.is_busy
@@ -922,6 +926,12 @@ class MainWindow(QMainWindow):
         self.controller.save_profiles(normalized)
 
     def _handle_init_failed(self, message: str) -> None:
+        if self._session_navigation_pending:
+            self._session_navigation_pending = False
+            self._refresh_submit_controls()
+            self._set_status_visual("Could not open chat", error=True)
+            QMessageBox.critical(self, "Could not open chat", message)
+            return
         self.tools_panel.fail_server_pending(message)
         self._set_status_visual("Initialization failed", error=True)
         QMessageBox.critical(self, "Initialization Failed", message)
@@ -943,7 +953,14 @@ class MainWindow(QMainWindow):
     def _apply_runtime_payload(self, payload: dict, *, restore_transcript: bool) -> None:
         previous_session_id = self.active_session_id
         self.current_snapshot = payload.get("snapshot", {})
-        self.active_session_id = payload.get("active_session_id", "")
+        self.active_session_id = payload.get("active_session_id", previous_session_id)
+        if self.active_session_id != previous_session_id:
+            self._session_navigation_pending = False
+            self._composer_state.switch_draft(previous_session_id, self.active_session_id)
+        if "sessions" in payload:
+            self._composer_state.discard_unlisted_drafts(payload["sessions"])
+        if restore_transcript:
+            self._clear_composer_notice()
         cache_hit_tokens = self.current_snapshot.get("cache_hit_tokens", 0)
         self._set_session_cache_hit_tokens(cache_hit_tokens)
 
@@ -976,12 +993,8 @@ class MainWindow(QMainWindow):
             self.help_text.setMarkdown(payload.get("help_markdown", ""))
         self.sidebar.set_sessions(payload.get("sessions", []), self.active_session_id)
         if restore_transcript:
-            same_session = bool(previous_session_id) and previous_session_id == self.active_session_id
-            _ = same_session
             self.current_turn = None
             self.transcript.load_transcript(payload.get("transcript"))
-            self._clear_draft_image_attachments()
-            self._clear_composer_notice()
             self._clear_user_choice_request()
             self._clear_approval_request()
         pending_user_choice = payload.get("pending_user_choice") if isinstance(payload, dict) else None
@@ -1053,6 +1066,8 @@ class MainWindow(QMainWindow):
         return result.text, build_user_input_notice(result)
 
     def _submit_request(self) -> None:
+        if not self.composer.isEnabled() or self._composer_state.excess_characters:
+            return
         text, sanitize_notice = self._sanitize_composer_text()
         attachments = list(self.draft_image_attachments)
         if not text and not attachments:
@@ -1077,6 +1092,8 @@ class MainWindow(QMainWindow):
                 "Current model does not support image input. Switch models or remove the images.",
                 level="warning",
             )
+            return
+        if not self._has_active_model:
             return
         self._clear_user_choice_request()
         if text:

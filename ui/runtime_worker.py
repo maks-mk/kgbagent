@@ -333,16 +333,13 @@ class AgentRunWorker(QObject):
         except Exception as exc:
             self.initialization_failed.emit(str(exc))
 
-    @Slot(bool)
-    def reinitialize(self, force_new_session: bool = False) -> None:
-        if self._loop is None:
-            try:
-                self._run(self._initialize_async(force_new_session=force_new_session))
-            except Exception as exc:
-                self.initialization_failed.emit(str(exc))
-            return
-
+    @Slot(bool, str)
+    def reinitialize(self, force_new_session: bool = False, draft_session_id: str = "") -> None:
         try:
+            self._retain_draft_session(draft_session_id)
+            if self._loop is None:
+                self._run(self._initialize_async(force_new_session=force_new_session))
+                return
             self._run(self._shutdown_async())
             self._run(self._initialize_async(force_new_session=force_new_session))
             self.event_emitted.emit(StreamEvent("chat_reset", {}))
@@ -892,10 +889,24 @@ class AgentRunWorker(QObject):
         """Request cancellation without requiring the worker event loop to dispatch a Qt slot."""
         self._request_task_cancellation()
 
-    @Slot()
-    def new_session(self) -> None:
+    def _retain_draft_session(self, session_id: str) -> None:
+        # A new chat normally enters the sidebar on its first submitted turn.
+        # It also needs a return path when the user leaves an unsent draft.
+        if self.current_session and self.current_session.session_id == session_id:
+            self._ensure_current_session_persisted()
+
+    @Slot(str)
+    def new_session(self, draft_session_id: str = "") -> None:
         if not self.current_session or self._is_busy or self._awaiting_approval:
+            self.initialization_failed.emit("The current chat is unavailable for switching.")
             return
+        try:
+            self._retain_draft_session(draft_session_id)
+            self._create_new_session()
+        except Exception as exc:
+            self.initialization_failed.emit(str(exc))
+
+    def _create_new_session(self) -> None:
         checkpoint_info = self.tool_registry.checkpoint_info
         self.current_session = self.store.new_session(
             checkpoint_backend=checkpoint_info.get("resolved_backend", self.config.checkpoint_backend),
@@ -909,14 +920,20 @@ class AgentRunWorker(QObject):
         self.event_emitted.emit(StreamEvent("chat_reset", {}))
         self._run(self._emit_session_payload(include_transcript=True))
 
-    @Slot(str)
-    def switch_session(self, session_id: str) -> None:
+    @Slot(str, str)
+    def switch_session(self, session_id: str, draft_session_id: str = "") -> None:
         if not session_id or self._is_busy or self._awaiting_approval:
+            self.initialization_failed.emit("The current chat is unavailable for switching.")
             return
-        target = self.store.get_session(session_id)
-        if target is None or target.session_id == getattr(self.current_session, "session_id", ""):
-            return
-        self._run(self._switch_session_async(target))
+        try:
+            target = self.store.get_session(session_id)
+            if target is None or target.session_id == getattr(self.current_session, "session_id", ""):
+                self.initialization_failed.emit("The selected chat is no longer available for switching.")
+                return
+            self._retain_draft_session(draft_session_id)
+            self._run(self._switch_session_async(target))
+        except Exception as exc:
+            self.initialization_failed.emit(str(exc))
 
     async def _switch_session_async(self, target: SessionSnapshot) -> None:
         self.current_session = self._activate_session_with_workdir_or_fallback(
@@ -1351,15 +1368,15 @@ class AgentRuntimeController(QObject):
     _stop_run_requested = Signal()
     _resume_requested = Signal(bool, bool)
     _resume_user_choice_requested = Signal(str)
-    _new_session_requested = Signal()
-    _switch_session_requested = Signal(str)
+    _new_session_requested = Signal(str)
+    _switch_session_requested = Signal(str, str)
     _delete_session_requested = Signal(str)
     _delete_project_requested = Signal(str)
     _compact_checkpoints_requested = Signal()
     _set_active_profile_requested = Signal(str)
     _save_profiles_requested = Signal(object)
     _apply_tool_availability_changes_requested = Signal(object)
-    _reinitialize_requested = Signal(bool)
+    _reinitialize_requested = Signal(bool, str)
     _shutdown_requested = Signal()
 
     def __init__(self, parent: QObject | None = None) -> None:
@@ -1483,8 +1500,8 @@ class AgentRuntimeController(QObject):
     def initialize(self) -> None:
         self._initialize_requested.emit()
 
-    def reinitialize(self, force_new_session: bool = False) -> None:
-        self._reinitialize_requested.emit(force_new_session)
+    def reinitialize(self, force_new_session: bool = False, draft_session_id: str = "") -> None:
+        self._reinitialize_requested.emit(force_new_session, draft_session_id)
 
     def start_run(self, user_text: object) -> None:
         self._start_run_requested.emit(user_text)
@@ -1503,11 +1520,11 @@ class AgentRuntimeController(QObject):
     def resume_user_choice(self, chosen: str) -> None:
         self._resume_user_choice_requested.emit(chosen)
 
-    def new_session(self) -> None:
-        self._new_session_requested.emit()
+    def new_session(self, draft_session_id: str = "") -> None:
+        self._new_session_requested.emit(draft_session_id)
 
-    def switch_session(self, session_id: str) -> None:
-        self._switch_session_requested.emit(session_id)
+    def switch_session(self, session_id: str, draft_session_id: str = "") -> None:
+        self._switch_session_requested.emit(session_id, draft_session_id)
 
     def delete_session(self, session_id: str) -> None:
         self._delete_session_requested.emit(session_id)

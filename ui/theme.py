@@ -1183,6 +1183,7 @@ def build_stylesheet() -> str:
         font-weight: 600;
     }}
 
+    QLabel#ComposerLimitLabel,
     QLabel#ComposerNoticeLabel {{
         color: {TEXT_MUTED};
         background: transparent;
@@ -1190,6 +1191,7 @@ def build_stylesheet() -> str:
         padding-left: 2px;
     }}
 
+    QLabel#ComposerLimitLabel,
     QLabel#ComposerNoticeLabel[severity="warning"] {{
         color: {TEXT_WARNING};
     }}
@@ -1836,15 +1838,10 @@ def build_stylesheet() -> str:
 
     QPlainTextEdit#ComposerEdit {{
         background: transparent;
-        border: none;
+        border: 1px solid transparent;
         border-radius: 10px;
         padding: 4px 2px 2px 2px;
         font-size: 10.5pt;
-    }}
-
-    QPlainTextEdit#ComposerEdit:focus {{
-        background: transparent;
-        border: none;
     }}
 
     QPlainTextEdit#ComposerEdit QScrollBar:vertical {{
@@ -2299,6 +2296,16 @@ def build_stylesheet() -> str:
     QCheckBox#ToolAvailabilitySwitch:checked:disabled {{
         background: {SWITCH_DISABLED_BG};
         border: 1px solid {SWITCH_DISABLED_BG};
+    }}
+
+    QFrame#ComposerPill QCheckBox:focus,
+    QToolButton#ComposerAttachButton:focus,
+    QToolButton#ComposerMetaChipButton:focus,
+    QToolButton#ComposerMetaChipButton[chipPosition="right"]:focus,
+    QPushButton#ComposerOpenSettingsButton:focus,
+    QPushButton#ComposerStopButton:focus,
+    QPushButton#ComposerSendButton:focus {{
+        border: 2px solid {COLOR_WHITE};
     }}
 
     QCheckBox#ToolAvailabilitySwitch::indicator {{

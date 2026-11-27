@@ -213,6 +213,7 @@ class SpinnerGlyph(QWidget):
     _INTERVAL_MS = 33
     _STEP_DEGREES = 18
     _SWEEP_DEGREES = 300
+    _ARC_PADDING = 1.5
 
     def __init__(self, size: int = 14, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -282,7 +283,7 @@ class SpinnerGlyph(QWidget):
             pen.setWidthF(max(1.6, self.width() / 8.0))
             pen.setCapStyle(Qt.RoundCap)
             painter.setPen(pen)
-            inset = pen.widthF() / 2.0 + 0.5
+            inset = pen.widthF() / 2.0 + self._ARC_PADDING
             rect = QRectF(self.rect()).adjusted(inset, inset, -inset, -inset)
             painter.drawArc(rect, int(self._angle * 16), int(-self._SWEEP_DEGREES * 16))
         finally:
