@@ -4,6 +4,7 @@ import asyncio
 import logging
 import random
 import threading
+import time
 import uuid
 from typing import Any
 
@@ -44,7 +45,7 @@ from ui.runtime_payloads import (
 )
 
 from ui.runtime_session import RuntimeSessionCoordinator
-from ui.streaming import StreamEvent, StreamProcessor
+from ui.streaming import RETRY_NOTICE_KINDS, StreamEvent, StreamProcessor
 
 logger = logging.getLogger("agent")
 
@@ -54,7 +55,8 @@ def build_initial_state(user_input: Any, session_id: str, safety_mode: str = "de
     user_text = request_payload["text"]
     attachments = request_payload["attachments"]
     current_task = request_task_text(request_payload)
-    user_message = HumanMessage(content=build_user_message_content(user_text, attachments))
+    run_id = uuid.uuid4().hex
+    user_message = HumanMessage(content=build_user_message_content(user_text, attachments), id=run_id)
     return {
         "messages": [user_message],
         "transcript_messages": [user_message],
@@ -64,7 +66,7 @@ def build_initial_state(user_input: Any, session_id: str, safety_mode: str = "de
         "chat_only": request_payload["chat_only"],
         "requires_evidence": False,
         "session_id": session_id,
-        "run_id": uuid.uuid4().hex,
+        "run_id": run_id,
         "turn_id": 1,
         "pending_approval": None,
         "open_tool_issue": None,
@@ -133,6 +135,8 @@ class AgentRunWorker(QObject):
         self._awaiting_interrupt_kind = ""
         self._pending_user_choice_type = ""
         self._active_run_elapsed_seconds = 0.0
+        self._active_turn_id = ""
+        self._retry_notices: list[str] = []
         self._active_run_token_tracker: TokenTracker | None = None
         self._active_request_has_images = False
         self._coordinator = RuntimeSessionCoordinator(self)
@@ -159,8 +163,9 @@ class AgentRunWorker(QObject):
         try:
             return loop.run_until_complete(_wrapper())
         except asyncio.CancelledError:
-            self.event_emitted.emit(StreamEvent("run_failed", {"message": "Stopped by user."}))
-            self._set_busy(False)
+            if self._is_busy:
+                self._publish_turn_result("stopped", message="Stopped by user.")
+                self._set_busy(False)
 
     def _set_busy(self, busy: bool) -> None:
         if self._is_busy == busy:
@@ -288,6 +293,12 @@ class AgentRunWorker(QObject):
             logger.debug("Failed to clear cli_output bridge.", exc_info=True)
 
     def _emit_stream_event(self, event: StreamEvent) -> None:
+        # The processor reports the end of an attempt. Only the worker knows
+        # whether it will repair the stream and continue the same turn.
+        if event.type in {"run_finished", "run_failed"}:
+            return
+        if event.type == "summary_notice" and event.payload.get("kind") in RETRY_NOTICE_KINDS:
+            self._retry_notices.append(event.payload["message"])
         if event.type == "cache_hit":
             payload = event.payload if isinstance(event.payload, dict) else {}
             try:
@@ -325,6 +336,33 @@ class AgentRunWorker(QObject):
                 self.store.save_active_session(self.current_session, touch=False, set_active=True)
             except Exception:
                 logger.debug("Failed to persist cleared run stats after auto-summary.", exc_info=True)
+
+    def _save_turn_result(self, result: dict, *, touch: bool) -> None:
+        if self._active_turn_id:
+            self.current_session.turn_results[self._active_turn_id] = result
+        try:
+            self.store.save_active_session(self.current_session, touch=touch, set_active=True)
+        except OSError:
+            logger.warning("Could not save the turn result", exc_info=True)
+
+    def _publish_turn_result(
+        self, outcome: str, *, stats: str = "", message: str = "",
+        has_final_answer: bool = False, error_details: dict | None = None,
+    ) -> None:
+        result = {"outcome": outcome, "duration": self._active_run_elapsed_seconds, "has_final_answer": has_final_answer}
+        if stats:
+            result["stats"] = stats
+        if message:
+            result["message"] = message
+        if self._retry_notices:
+            result["retry_notices"] = list(self._retry_notices)
+        if self.current_session is not None and (self._active_turn_id or outcome == "completed"):
+            self.current_session.last_run_stats = stats
+            self._save_turn_result(result, touch=True)
+        self._active_turn_id = ""
+        self._retry_notices.clear()
+        event_type = "run_finished" if outcome == "completed" else "run_failed"
+        self.event_emitted.emit(StreamEvent(event_type, {**(error_details or {}), **result}))
 
     @Slot()
     def initialize(self) -> None:
@@ -540,7 +578,7 @@ class AgentRunWorker(QObject):
                 self._run(self._emit_session_payload(include_transcript=False))
             self._run(self._start_run_async(request_payload))
         except Exception as exc:
-            self.event_emitted.emit(StreamEvent("run_failed", {"message": str(exc)}))
+            self._publish_turn_result("failed", message=str(exc))
             self._set_busy(False)
 
     async def _apply_fallback_chat_title(self, user_text: str) -> None:
@@ -597,6 +635,9 @@ class AgentRunWorker(QObject):
         if repair_notices:
             self._log_ui_run_event("pre_run_session_repair", repaired_count=len(repair_notices))
         initial_state = build_initial_state(request_payload, session_id=self.current_session.session_id)
+        self._active_turn_id = initial_state["run_id"]
+        self._retry_notices.clear()
+        self._save_turn_result({"outcome": "open"}, touch=False)
         self.event_emitted.emit(
             StreamEvent(
                 "run_started",
@@ -628,9 +669,22 @@ class AgentRunWorker(QObject):
         if self._active_run_token_tracker is None:
             self._active_run_token_tracker = TokenTracker()
         try:
+            if isinstance(payload, Command) and not self._active_turn_id and self.current_session.turn_results:
+                values = await load_state_values(self.agent_app, self.current_session.thread_id)
+                turn_id = values.get("run_id", "")
+                saved = self.current_session.turn_results.get(turn_id, {})
+                if saved.get("outcome") == "open":
+                    self._active_turn_id = turn_id
+                    self._active_run_elapsed_seconds = saved.get("duration", 0.0)
+                    self._retry_notices = list(saved.get("retry_notices", []))
+            started_at = time.monotonic() - self._active_run_elapsed_seconds
             stream_repair_resume_attempts = 0
             max_stream_repair_resumes = max(0, min(int(getattr(self.config, "max_retries", 1) or 1), 2))
             while True:
+                if isinstance(payload, Command) or (stream_repair_resume_attempts and payload is None):
+                    self.event_emitted.emit(StreamEvent("assistant_boundary", {"reset_sequence": True}))
+                if stream_repair_resume_attempts:
+                    self._active_run_elapsed_seconds = max(self._active_run_elapsed_seconds, time.monotonic() - started_at)
                 stream = self.agent_app.astream(
                     payload,
                     config=build_graph_config(self.current_session.thread_id, self.config.max_loops),
@@ -661,6 +715,7 @@ class AgentRunWorker(QObject):
                     self._log_ui_run_event("run_cancelled", interrupted_tool_count=len(result.cancelled_tools))
                     await self._repair_current_session_if_needed()
                     self._refresh_model_profiles_from_store()
+                    self._publish_turn_result("stopped", message="Stopped by user.")
                     self._active_run_elapsed_seconds = 0.0
                     self._active_run_token_tracker = None
                     self._active_request_has_images = False
@@ -693,7 +748,7 @@ class AgentRunWorker(QObject):
                             error_kind=error_info["kind"],
                             backoff_seconds=round(backoff, 2),
                         )
-                        self.event_emitted.emit(
+                        self._emit_stream_event(
                             StreamEvent(
                                 "summary_notice",
                                 {
@@ -711,6 +766,7 @@ class AgentRunWorker(QObject):
                         payload = None
                         continue
                     self._refresh_model_profiles_from_store()
+                    self._publish_turn_result("failed", message=result.error_message, error_details=result.error_details)
                     self._active_run_elapsed_seconds = 0.0
                     self._active_run_token_tracker = None
                     self._active_request_has_images = False
@@ -734,7 +790,7 @@ class AgentRunWorker(QObject):
                             repaired_count=len(repair_notices),
                             backoff_seconds=round(backoff, 2),
                         )
-                        self.event_emitted.emit(
+                        self._emit_stream_event(
                             StreamEvent(
                                 "summary_notice",
                                 {
@@ -753,12 +809,18 @@ class AgentRunWorker(QObject):
                         continue
 
                     self._refresh_model_profiles_from_store()
-                    if self.current_session is not None:
-                        self.current_session.last_run_stats = str(result.stats or "")
-                    self.store.save_active_session(self.current_session, touch=True, set_active=True)
+                    self._publish_turn_result(
+                        "completed", stats=str(result.stats or ""), has_final_answer=result.has_final_answer,
+                        message=result.handoff_notice,
+                    )
                     # Stream events already rendered this run. Reloading the persisted
                     # transcript here rebuilds widgets and resets the reading position.
-                    await self._emit_session_payload(include_transcript=False)
+                    try:
+                        await self._emit_session_payload(include_transcript=False)
+                    except asyncio.CancelledError:
+                        pass  # The turn is complete; only the sidebar refresh was cancelled.
+                    except Exception:
+                        logger.warning("Could not refresh session details after the completed turn", exc_info=True)
                     self._active_run_elapsed_seconds = 0.0
                     self._active_run_token_tracker = None
                     self._active_request_has_images = False
@@ -766,6 +828,11 @@ class AgentRunWorker(QObject):
                     return
 
                 interrupt_kind = str((result.interrupt or {}).get("kind", "") or "")
+                if self._active_turn_id:
+                    self._save_turn_result({
+                        "outcome": "open", "duration": self._active_run_elapsed_seconds,
+                        "retry_notices": list(self._retry_notices),
+                    }, touch=False)
                 if interrupt_kind == "user_choice":
                     self._awaiting_approval = True
                     self._awaiting_interrupt_kind = "user_choice"
@@ -791,13 +858,14 @@ class AgentRunWorker(QObject):
                 return
         except asyncio.CancelledError:
             # Cancellation can also arrive during repair/backoff, outside the stream.
+            self._publish_turn_result("stopped", message="Stopped by user.")
             self._active_run_elapsed_seconds = 0.0
             self._active_run_token_tracker = None
             self._active_request_has_images = False
+            self._set_busy(False)
             raise
         except Exception as exc:
             self._refresh_model_profiles_from_store()
-            self._active_run_elapsed_seconds = 0.0
             self._active_run_token_tracker = None
             if self._active_request_has_images:
                 self.event_emitted.emit(
@@ -814,7 +882,8 @@ class AgentRunWorker(QObject):
                     )
                 )
             self._active_request_has_images = False
-            self.event_emitted.emit(StreamEvent("run_failed", {"message": str(exc)}))
+            self._publish_turn_result("failed", message=str(exc))
+            self._active_run_elapsed_seconds = 0.0
             self._set_busy(False)
 
     @Slot(bool, bool)
@@ -825,7 +894,7 @@ class AgentRunWorker(QObject):
         try:
             self._run(self._resume_approval_async(approved, always))
         except Exception as exc:
-            self.event_emitted.emit(StreamEvent("run_failed", {"message": str(exc)}))
+            self._publish_turn_result("failed", message=str(exc))
             self._set_busy(False)
 
     async def _resume_approval_async(self, approved: bool, always: bool) -> None:
@@ -854,7 +923,7 @@ class AgentRunWorker(QObject):
         try:
             self._run(self._resume_user_choice_async(chosen_text))
         except Exception as exc:
-            self.event_emitted.emit(StreamEvent("run_failed", {"message": str(exc)}))
+            self._publish_turn_result("failed", message=str(exc))
             self._set_busy(False)
 
     async def _resume_user_choice_async(self, chosen: str) -> None:
@@ -1479,21 +1548,27 @@ class AgentRuntimeController(QObject):
         thread = self._thread
         if thread is None or not thread.isRunning():
             return
-        self.event_emitted.emit(
-            StreamEvent(
-                "run_failed",
-                {
-                    "message": (
-                        "Stopped by user. The provider did not respond to cancellation, "
-                        "so the runtime worker was restarted."
-                    ),
-                    "forced": True,
-                },
-            )
-        )
+        worker = self._worker
+        turn_id = getattr(worker, "_active_turn_id", "")
+        session = getattr(worker, "current_session", None)
+        store = getattr(worker, "store", None)
+        result = {
+            "outcome": "stopped", "has_final_answer": False, "forced": True,
+            "message": "Stopped by user. The provider did not respond to cancellation, so the runtime worker was restarted.",
+            "retry_notices": list(getattr(worker, "_retry_notices", ())),
+        }
+        self.event_emitted.emit(StreamEvent("run_failed", result))
         self._worker_busy = False
         self.busy_changed.emit(False)
         self._stop_worker_thread(force=True)
+        if turn_id and session and store and not thread.isRunning():
+            try:
+                saved = store.get_session(session.session_id)
+                if saved and saved.turn_results.get(turn_id, {}).get("outcome") == "open":
+                    saved.turn_results[turn_id] = result
+                    store.save_active_session(saved)
+            except OSError:
+                logger.exception("Could not save the forced stop")
         self._start_worker_thread()
         self._initialize_requested.emit()
 

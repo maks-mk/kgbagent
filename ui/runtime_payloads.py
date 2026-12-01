@@ -25,7 +25,7 @@ from core.text_utils import build_mcp_tool_ui_labels, build_tool_ui_labels, form
 from core.tool_args import canonicalize_tool_args
 from core.tool_policy import ToolMetadata
 from ui.tool_message_utils import extract_tool_args
-from ui.visibility import get_internal_ui_notice, is_hidden_internal_message
+from ui.visibility import get_internal_ui_notice, is_hidden_internal_message, is_terminal_handoff
 
 APPROVAL_MODE_PROMPT = "prompt"
 APPROVAL_MODE_ALWAYS = "always"
@@ -568,6 +568,8 @@ def build_transcript_payload(
     state_values: dict[str, Any] | None,
     *,
     last_run_stats: str = "",
+    turn_results: dict[str, dict] | None = None,
+    pending: bool = False,
     tool_sources: dict[str, str] | None = None,
     mcp_tool_servers: dict[str, str] | None = None,
 ) -> dict[str, Any]:
@@ -591,7 +593,11 @@ def build_transcript_payload(
             text = text.strip()
             if not text and not attachments:
                 continue
-            current_turn = {"user_text": text, "attachments": attachments, "blocks": []}
+            current_turn = {"user_text": text, "attachments": attachments, "blocks": [], "has_final_answer": False}
+            result = (turn_results or {}).get(str(message.id))
+            if result:
+                current_turn["result"] = result
+            pending_tool_calls.clear()
             turns.append(current_turn)
             continue
 
@@ -608,6 +614,9 @@ def build_transcript_payload(
                     }
             if is_hidden_internal_message(message):
                 notice = get_internal_ui_notice(message)
+                if notice and is_terminal_handoff(message):
+                    current_turn["_handoff_notice"] = notice
+                    current_turn["has_final_answer"] = False
                 if notice:
                     current_turn["blocks"].append(
                         {
@@ -618,6 +627,9 @@ def build_transcript_payload(
                     )
                 continue
             text = _extract_ai_text(message)
+            calls_tools = bool(message.tool_calls or message.invalid_tool_calls)
+            if calls_tools:
+                current_turn["has_final_answer"] = False
             if text.strip():
                 text = text.strip()
                 if getattr(message, "tool_calls", None):
@@ -631,6 +643,8 @@ def build_transcript_payload(
                         text = remainder
                 markdown = prepare_markdown_for_render(text.strip())
                 if markdown:
+                    current_turn.pop("_handoff_notice", None)
+                    current_turn["has_final_answer"] = not calls_tools
                     current_turn["blocks"].append(
                         {
                             "type": "assistant",
@@ -652,6 +666,7 @@ def build_transcript_payload(
                     )
                 continue
             tool_meta = pending_tool_calls.get(message.tool_call_id, {})
+            current_turn["has_final_answer"] = False
             tool_name = tool_meta.get("name") or message.name or "tool"
             tool_args = canonicalize_tool_args(tool_meta.get("args"))
             if not tool_args:
@@ -692,15 +707,20 @@ def build_transcript_payload(
                 }
             )
 
-    for turn in turns:
-        turn.pop("_after_tool", None)
-        turn.pop("_last_assistant_before_tool", None)
-
-    if normalized_last_run_stats and turns:
+    if pending and turns and "result" not in turns[-1]:
+        turns[-1]["result"] = {"outcome": "open"}
+    if normalized_last_run_stats and turns and "result" not in turns[-1]:
         last_turn = turns[-1]
         blocks = last_turn.setdefault("blocks", [])
         if blocks and not any(isinstance(block, dict) and block.get("type") == "stats" for block in blocks):
             blocks.append({"type": "stats", "stats": normalized_last_run_stats})
+
+    for turn in turns:
+        turn.pop("_after_tool", None)
+        turn.pop("_last_assistant_before_tool", None)
+        notice = turn.pop("_handoff_notice", "")
+        if notice:
+            turn.setdefault("result", {"outcome": "completed", "has_final_answer": False, "message": notice})
 
     return {
         "summary_notice": (
@@ -751,8 +771,11 @@ async def load_state_values(agent_app, thread_id: str) -> dict[str, Any]:
 
 
 async def load_transcript_payload(agent_app, thread_id: str, snapshot: SessionSnapshot) -> dict[str, Any]:
-    values = await load_state_values(agent_app, thread_id)
-    return build_transcript_payload(values, last_run_stats=getattr(snapshot, "last_run_stats", ""))
+    state = await load_state_snapshot(agent_app, thread_id)
+    return build_transcript_payload(
+        getattr(state, "values", {}), last_run_stats=snapshot.last_run_stats,
+        turn_results=snapshot.turn_results, pending=bool(getattr(state, "next", ())),
+    )
 
 
 def summarize_approval_request(req_tools: list[dict]) -> ApprovalSummary:
@@ -913,6 +936,8 @@ async def build_ui_payload(
         payload["transcript"] = build_transcript_payload(
             state_values,
             last_run_stats=getattr(snapshot, "last_run_stats", ""),
+            turn_results=getattr(snapshot, "turn_results", {}),
+            pending=bool(getattr(state_snapshot, "next", ())),
             tool_sources=tool_sources,
             mcp_tool_servers=mcp_tool_servers,
         )

@@ -280,25 +280,28 @@ class RunStatusController:
     def on_run_finished(self, payload: dict) -> None:
         self.window._realtime_timer.stop()
         if self.window.current_turn is not None:
-            self.window.current_turn.clear_status()
-            self.window.current_turn.complete(payload.get("stats", ""))
+            self.window.current_turn.complete(
+                payload.get("stats", ""), duration=payload.get("duration"),
+                has_final_answer=payload.get("has_final_answer", True),
+                message=payload.get("message", ""),
+            )
             self.window.transcript.notify_content_changed()
-        self.window.status_meta.setText("")
         self.set_status_visual("Ready", success=True)
 
     def on_run_failed(self, payload: dict) -> None:
         self.window._realtime_timer.stop()
-        self.window.status_meta.setText("")
         message = str(payload.get("message", "Run failed") or "Run failed").strip()
-        if message.casefold() in {"cancelled", "canceled", "stopped by user."}:
-            if self.window.current_turn is not None:
-                self.window.current_turn.clear_status()
+        turn = self.window.current_turn
+        simple_stop = message.casefold() in {"cancelled", "canceled", "stopped by user."}
+        if payload.get("outcome") == "stopped" or payload.get("forced") or simple_stop:
+            if turn is not None and not turn.finished:
+                turn.complete(outcome="stopped", duration=payload.get("duration"), message="" if simple_stop else message)
+                self.window.transcript.notify_content_changed()
             self.set_status_visual("Ready", success=True)
             self.show_transient_status_message("Stopped")
             return
-        if self.window.current_turn is not None:
-            self.window.current_turn.clear_status()
-            self.window.current_turn.add_notice(message, level="error")
+        if turn is not None and not turn.finished:
+            turn.complete(outcome="failed", duration=payload.get("duration"), message=message)
             self.window.transcript.notify_content_changed()
         else:
             self.window.transcript.add_global_notice(message, level="error")
@@ -313,9 +316,6 @@ class RunStatusController:
         self.window._clear_user_choice_request()
         self.window._clear_approval_request()
         self.show_transient_status_message("Started a new session")
-
-    def set_primary_status_message(self, label: str) -> None:
-        self.window._status_bar_manager.set_primary_status_message(label)
 
     def show_transient_status_message(self, label: str, timeout_ms: int = 1800) -> None:
         self.window._status_bar_manager.show_transient_status_message(label, timeout_ms=timeout_ms)
@@ -353,5 +353,4 @@ class RunStatusController:
             self.set_status_visual("Working...", busy=True)
         elif not self.window.awaiting_approval and not self.window.awaiting_user_choice:
             self.set_status_visual("Ready", success=True)
-            self.window.status_meta.setText("")
         self.window._set_input_enabled(True)

@@ -535,6 +535,8 @@ class RuntimePayloadTests(unittest.IsolatedAsyncioTestCase):
 
         turn = payload["turns"][0]
         self.assertEqual(turn["user_text"], "Проверь завершение")
+        self.assertFalse(turn["has_final_answer"])
+        self.assertEqual(turn["result"]["message"], "Нужен новый запрос.")
         self.assertEqual(
             turn["blocks"],
             [{"type": "notice", "message": "Нужен новый запрос.", "level": "warning"}],
@@ -554,6 +556,25 @@ class RuntimePayloadTests(unittest.IsolatedAsyncioTestCase):
         turn = payload["turns"][0]
         self.assertEqual([block["type"] for block in turn["blocks"]], ["assistant", "stats"])
         self.assertEqual(turn["blocks"][-1]["stats"], "3.1s  ↓ 5328  ↑ 106")
+
+    def test_distinct_outcomes_for_repeated_prompts_and_legacy_pending_tool_calls(self):
+        messages = [
+            HumanMessage(content="Inspect", id="first"), AIMessage(content="Partial"),
+            HumanMessage(content="Inspect", id="second"), AIMessage(content="Done."),
+            HumanMessage(content="Inspect", id="third"),
+            AIMessage(content="Checking.", tool_calls=[{"id": "a", "name": "read_file", "args": {}}]),
+        ]
+        results = {
+            "first": {"outcome": "failed", "message": "Timed out", "duration": 3},
+            "second": {"outcome": "completed", "duration": 12, "has_final_answer": True},
+        }
+        turns = build_transcript_payload(
+            {"messages": messages}, turn_results=results, pending=True, last_run_stats="99s",
+        )["turns"]
+        self.assertEqual([turn["result"]["outcome"] for turn in turns], ["failed", "completed", "open"])
+        self.assertEqual(turns[1]["result"]["duration"], 12)
+        self.assertFalse(turns[2]["has_final_answer"])
+        self.assertEqual([block["type"] for block in turns[2]["blocks"]], ["assistant"])
 
     def test_build_transcript_payload_does_not_attach_stats_to_empty_trailing_turn(self):
         payload = build_transcript_payload(

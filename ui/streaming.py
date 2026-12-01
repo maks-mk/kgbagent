@@ -31,7 +31,7 @@ from core.text_utils import (
 from core.reasoning_debug import debug_event, elapsed_since, log_unknown_fields, now, preview_value
 from core.tool_args import canonicalize_tool_args
 from ui.tool_message_utils import extract_tool_args, extract_tool_duration
-from ui.visibility import get_internal_ui_notice, is_hidden_internal_message
+from ui.visibility import get_internal_ui_notice, is_hidden_internal_message, is_terminal_handoff
 
 DIFF_REGEX = re.compile(r"```diff\r?\n(.*?)```", re.DOTALL)
 # Longest first: a delta may end in the middle of a tag (``<thi`` / ``</think``)
@@ -60,6 +60,7 @@ _TEXT_TOOL_CALL_START_RE = re.compile(r"call:[A-Za-z_][\w.-]*\s*\{", re.DOTALL)
 _TEXT_TOOL_CALL_END = "<tool_call|>"
 _AGENT_WORKING_LABEL = "Working..."
 _AGENT_THINKING_LABEL = "Thinking..."
+RETRY_NOTICE_KINDS = frozenset({"stream_repair_auto_continue", "provider_retry", "api_key_rotated"})
 logger = logging.getLogger("agent")
 reasoning_logger = logging.getLogger("agent.reasoning_debug")
 
@@ -344,6 +345,8 @@ class StreamProcessResult:
     cancelled_tools: list[Dict[str, Any]] = field(default_factory=list)
     events: list[StreamEvent] = field(default_factory=list)
     elapsed_seconds: float = 0.0
+    has_final_answer: bool = False
+    handoff_notice: str = ""
 
 
 class StreamProcessor:
@@ -371,6 +374,7 @@ class StreamProcessor:
         "_synthetic_tool_counter",
         "_base_elapsed_seconds",
         "_last_internal_notice",
+        "_handoff_notice",
         "_agent_is_thinking",
         "_first_token_at",
         "_first_reasoning_at",
@@ -426,6 +430,7 @@ class StreamProcessor:
         self._synthetic_tool_counter = 0
         self._base_elapsed_seconds = max(0.0, float(base_elapsed_seconds or 0.0))
         self._last_internal_notice = ""
+        self._handoff_notice = ""
         self._agent_is_thinking = False
         self._first_token_at: float | None = None
         self._first_reasoning_at: float | None = None
@@ -510,7 +515,7 @@ class StreamProcessor:
         # provider can end the stream with a tool card still in the "preparing"/running
         # state (announced via tool_started, never followed by a ToolMessage result).
         # Finalize those orphans so their cards do not hang as if still executing.
-        self._emit_interrupted_tool_results(reason="incomplete")
+        orphans = self._emit_interrupted_tool_results(reason="incomplete")
         duration = self._elapsed_seconds()
         debug_event(
             "stream_timing",
@@ -521,11 +526,16 @@ class StreamProcessor:
             time_to_final_response=duration,
         )
         stats = self.tracker.render(duration)
-        self._emit("run_finished", {"stats": stats, "duration": duration})
+        has_final_answer = bool(self.clean_full.strip()) and not (self._post_tool_needs_boundary or orphans or self._handoff_notice)
+        self._emit("run_finished", {
+            "stats": stats, "duration": duration, "has_final_answer": has_final_answer, "message": self._handoff_notice,
+        })
         return StreamProcessResult(
             stats=stats,
             events=list(self.events),
             elapsed_seconds=duration,
+            has_final_answer=has_final_answer,
+            handoff_notice=self._handoff_notice,
         )
 
     def _emit(self, event_type: str, payload: Dict[str, Any] | None = None) -> None:
@@ -683,6 +693,10 @@ class StreamProcessor:
         still executing. Finalize those orphan cards as interrupted and start a
         fresh assistant section so the regenerated turn renders cleanly.
         """
+        self._emit("summary_notice", {
+            "kind": "provider_retry", "level": "warning",
+            "message": "The provider request was interrupted and is being retried.",
+        })
         self._emit_interrupted_tool_results(reason="stream_error")
         self._begin_assistant_stream_section()
         # The retry regenerates the answer from scratch; its opening may
@@ -889,6 +903,8 @@ class StreamProcessor:
         message_has_tool_calls = self._message_has_tool_calls(message)
         if is_hidden_internal_message(message):
             notice = get_internal_ui_notice(message)
+            if is_terminal_handoff(message):
+                self._handoff_notice = notice
             if notice and notice != self._last_internal_notice:
                 self._last_internal_notice = notice
                 self._emit(
@@ -1020,6 +1036,7 @@ class StreamProcessor:
             self._messages_replay_cursor = None
 
         self.full_text = merged_text
+        self._handoff_notice = ""
         self.clean_full = self.full_text
         logger.debug(
             "Stream assistant chunk source=%s chunk_len=%s full_len=%s chunk_preview=%s",

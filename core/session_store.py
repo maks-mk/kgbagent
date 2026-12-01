@@ -1,6 +1,6 @@
 import json
 import uuid
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -42,6 +42,7 @@ class SessionSnapshot:
     last_run_stats: str = ""
     cache_hit_tokens: int = 0
     is_persisted: bool = True
+    turn_results: dict[str, dict] = field(default_factory=dict)
 
     def touch(self) -> None:
         self.updated_at = _utc_now()
@@ -81,6 +82,8 @@ class SessionStore:
         try:
             payload = dict(payload)
             payload.setdefault("approval_mode", "prompt")
+            if not isinstance(payload.get("turn_results"), dict):
+                payload["turn_results"] = {}
             payload["is_persisted"] = bool(payload.get("is_persisted", True))
             try:
                 payload["cache_hit_tokens"] = max(0, int(payload.get("cache_hit_tokens", 0) or 0))

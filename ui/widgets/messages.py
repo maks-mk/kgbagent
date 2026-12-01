@@ -15,6 +15,7 @@ from .foundation import (
     CodeBlockWidget,
     CollapsibleSection,
     CopySafePlainTextEdit,
+    ElidedLabel,
     _sync_plain_text_height,
     _collapsed_user_message_text,
     _fa_icon,
@@ -70,31 +71,45 @@ class NoticeWidget(QFrame):
 
 
 class RunStatsWidget(QWidget):
-    def __init__(self, stats: str, parent: QWidget | None = None) -> None:
+    def __init__(self, stats: str, parent: QWidget | None = None, *, heading: str = "") -> None:
         super().__init__(parent)
         self.setObjectName("RunStatsRow")
         self.setAttribute(Qt.WA_StyledBackground, True)
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 60)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        layout.addStretch(1)
+        if heading:
+            title = ElidedLabel(self)
+            title.setObjectName("TurnWorkLabel")
+            title.setAccessibleName(heading)
+            title.set_full_text(heading)
+            layout.addWidget(title, 1, Qt.AlignVCenter)
+        else:
+            layout.addStretch(1)
 
+        if not stats:
+            return
         chip = QFrame()
         chip.setObjectName("TranscriptMetaChip")
+        chip.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         chip_layout = QHBoxLayout(chip)
-        chip_layout.setContentsMargins(8, 4, 8, 4)
+        chip_layout.setContentsMargins(0, 2, 0, 2)
         chip_layout.setSpacing(5)
 
         icon = QLabel()
+        icon.setObjectName("RunStatsCheck")
+        icon.setAlignment(Qt.AlignCenter)
         icon.setPixmap(_fa_icon("fa5s.check-circle", color=TEXT_SUCCESS, size=11).pixmap(11, 11))
         chip_layout.addWidget(icon, 0, Qt.AlignVCenter)
 
         label = QLabel(stats)
         label.setObjectName("MetaText")
+        label.setTextFormat(Qt.PlainText)
+        label.setWordWrap(False)
         label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         chip_layout.addWidget(label, 0, Qt.AlignVCenter)
 
-        layout.addWidget(chip, 0, Qt.AlignRight)
+        layout.addWidget(chip, 0, Qt.AlignRight | Qt.AlignVCenter)
 
 
 class ShimmerLabel(QLabel):
@@ -430,6 +445,10 @@ class AssistantMessageWidget(QFrame):
         self._layout.addWidget(self.content_widget, 1)
 
         self.parts_widgets = []
+
+    def use_compact_spacing(self) -> None:
+        left, _, right, _ = self.content_layout.getContentsMargins()
+        self.content_layout.setContentsMargins(left, 2, right, 2)
 
     @staticmethod
     def _looks_like_plain_text_unclosed_fence(text: str) -> bool:

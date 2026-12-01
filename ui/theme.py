@@ -110,7 +110,6 @@ DANGER_BUTTON_BG = blend_hex(TEXT_ERROR, SURFACE_ALT, 0.78)
 SIDEBAR_DISABLED_TEXT = blend_hex(TEXT_MUTED, SURFACE_CARD, 0.45)
 SIDEBAR_DISABLED_BG = blend_hex(SURFACE_CARD, SURFACE_BG, 0.4)
 STATUS_BG = blend_hex(SURFACE_ALT, TEXT_PRIMARY, 0.06)
-STATUS_BUSY_BG = blend_hex(ACCENT_SOFT, ACCENT, 0.24)
 STATUS_ERROR_BG = blend_hex(TEXT_ERROR, SURFACE_ALT, 0.82)
 STATUS_ERROR_TEXT = blend_hex(TEXT_ERROR, TEXT_PRIMARY, 0.18)
 TEXT_LABEL = blend_hex(TEXT_MUTED, TEXT_PRIMARY, 0.22)
@@ -286,25 +285,23 @@ def build_stylesheet() -> str:
         border: none;
     }}
 
-    QWidget#MainWindowHeader,
     QWidget#MainWindowTitleBar,
-    QWidget#MainWindowTopBar,
     QWidget#MainWindowTopBarSection,
     QWidget#MainWindowCentral {{
         background: {SURFACE_DIALOG};
     }}
 
-    QWidget#MainWindowTitleBar QToolButton {{
+    QWidget#MainWindowTitleBar > QToolButton {{
         background: transparent;
         border: none;
         border-radius: 0;
     }}
 
-    QWidget#MainWindowTitleBar QToolButton:hover {{
+    QWidget#MainWindowTitleBar > QToolButton:hover {{
         background: {SURFACE_ALT};
     }}
 
-    QWidget#MainWindowTitleBar QToolButton#WindowCloseButton:hover {{
+    QWidget#MainWindowTitleBar > QToolButton#WindowCloseButton:hover {{
         background: {DANGER_BUTTON_BG};
     }}
 
@@ -312,6 +309,12 @@ def build_stylesheet() -> str:
         background: transparent;
         color: {TEXT_PRIMARY};
         font-weight: 600;
+    }}
+
+    QWidget#MainWindowTitleBar > QLabel#DialogWindowTitle {{
+        background: {blend_hex(SURFACE_ALT, BORDER, 0.3)};
+        border-radius: {SOFT_RADIUS_SM}px;
+        padding: 1px 26px;
     }}
 
     QFrame#SidebarCard,
@@ -368,34 +371,6 @@ def build_stylesheet() -> str:
         background: {APPROVAL_DIALOG_SOFT};
         border: 1px solid {APPROVAL_DIALOG_BORDER};
         border-radius: {SOFT_RADIUS_MD + 2}px;
-    }}
-
-    QLabel#TopStatusChip {{
-        color: {TEXT_PRIMARY};
-        background: {STATUS_BG};
-        border: none;
-        border-radius: {SOFT_RADIUS_MD + 6}px;
-        padding: 4px 10px;
-        font-size: 8.8pt;
-        font-weight: 600;
-    }}
-
-    QLabel#TopStatusChip[statusState="busy"] {{
-        background: {STATUS_BUSY_BG};
-    }}
-
-    QLabel#TopStatusChip[statusState="success"] {{
-        background: {STATUS_SUCCESS_BG};
-        color: {TEXT_CHAT};
-    }}
-
-    QLabel#TopStatusChip[statusState="error"] {{
-        background: {STATUS_ERROR_BG};
-        color: {STATUS_ERROR_TEXT};
-    }}
-
-    QLabel#TopStatusChip[statusState="idle"] {{
-        color: {TEXT_LABEL};
     }}
 
     QFrame#UserBubble {{
@@ -1081,6 +1056,7 @@ def build_stylesheet() -> str:
     QWidget#TranscriptContainer,
     QWidget#TranscriptColumn,
     QWidget#ConversationTurn,
+    QWidget#TurnWorkBody,
     QWidget#AssistantContent,
     QWidget#ToolGroupHeaderRow,
     QWidget#ToolGroupContainer,
@@ -1362,11 +1338,6 @@ def build_stylesheet() -> str:
 
     QLabel#WarningText {{
         color: {TEXT_WARNING};
-    }}
-
-    QLabel#StatusLabel {{
-        color: {TEXT_PRIMARY};
-        font-weight: 600;
     }}
 
     QFrame#InlineStatusRow {{
@@ -1719,6 +1690,25 @@ def build_stylesheet() -> str:
     QPushButton#ToolExpandableToggle:checked {{
         background: {TOOL_PANEL_HOVER};
         color: {TEXT_PRIMARY};
+    }}
+
+    QFrame#TurnWorkSection, QWidget#TurnWorkContent {{
+        background: transparent;
+        border: none;
+    }}
+
+    QPushButton#TurnWorkToggle, QLabel#TurnWorkLabel {{
+        background: transparent;
+        color: {TEXT_MUTED};
+        border: 1px solid transparent;
+        padding: 2px 3px 2px 13px;
+        font-size: 11pt;
+        font-weight: 400;
+    }}
+
+    QPushButton#TurnWorkToggle:hover, QPushButton#TurnWorkToggle:focus {{
+        color: {TEXT_PRIMARY};
+        border-bottom-color: {TEXT_MUTED};
     }}
 
     QPushButton#ToolExpandableToggle[variant="thoughts"] {{
@@ -2530,9 +2520,18 @@ def build_stylesheet() -> str:
     }}
 
     QLabel#StatusBarState {{
+        background: transparent;
         color: {STATUS_BAR_STATE_TEXT};
         font-size: 9.6pt;
         font-weight: 600;
         padding-left: 2px;
+    }}
+
+    QLabel#StatusBarState[statusState="busy"] {{
+        color: {TEXT_PRIMARY};
+    }}
+
+    QLabel#StatusBarState[statusState="error"] {{
+        color: {STATUS_ERROR_TEXT};
     }}
     """

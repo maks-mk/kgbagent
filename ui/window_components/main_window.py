@@ -21,8 +21,9 @@ from core.std_streams import ensure_standard_streams
 from core.text_utils import format_compact_tokens, prepare_markdown_for_render
 from ui.main_window_state import ComposerStateController, RunStatusController, StreamEventRouter
 from ui.runtime import AgentRuntimeController
+from ui.streaming import RETRY_NOTICE_KINDS
 from ui.theme import ACCENT, SURFACE_BG, TEXT_MUTED, build_stylesheet
-from ui.widgets.window_chrome import build_main_window_header, install_dialog_chrome
+from ui.widgets.window_chrome import MainWindowTitleBar, install_dialog_chrome
 from ui.widgets import ModelSettingsDialog, _fa_icon
 from ui.window_components.composer_focus_controller import ComposerFocusController
 from ui.window_components.inspector_controller import InspectorController
@@ -170,6 +171,7 @@ class MainWindow(QMainWindow):
             self.setWindowIcon(_build_app_icon())
 
         status_refs = self._status_bar_manager.build()
+        self.status_line_label = status_refs.status_line_label
         self.runtime_meta_label = status_refs.runtime_meta_label
         self.setStatusBar(status_refs.status_bar)
         status_refs.status_bar.setSizeGripEnabled(True)
@@ -199,16 +201,12 @@ class MainWindow(QMainWindow):
         self.settings_action = refs.settings_action
         self.info_action = refs.info_action
         self.quit_action = refs.quit_action
-        self.status_text = refs.status_text
-        self.status_line_label = refs.status_text
-        self.status_meta = refs.status_meta
-        self.top_status_chip = refs.top_status_chip
         self.new_project_button = refs.new_project_button
         self.sidebar_toggle_button = refs.sidebar_toggle_button
         self.new_session_button = refs.new_session_button
         self.settings_button = refs.settings_button
         self.info_button = refs.info_button
-        self.setMenuWidget(build_main_window_header(self, refs.menu_widget))
+        self.setMenuWidget(MainWindowTitleBar(self, refs.left_controls, refs.right_buttons))
         self._set_status_visual("Initializing runtime…", busy=True)
 
     def _build_workspace(self) -> QWidget:
@@ -422,8 +420,10 @@ class MainWindow(QMainWindow):
         self._last_assistant_delta_text = full_text
         self._queue_assistant_delta({"full_text": full_text}, force=True)
 
-    def _on_assistant_boundary(self, _payload: dict) -> None:
+    def _on_assistant_boundary(self, payload: dict) -> None:
         self._flush_pending_assistant_delta()
+        if payload.get("reset_sequence"):
+            self._last_assistant_delta_sequence = 0
         self._last_assistant_delta_text = ""
         if self.current_turn is not None:
             self.current_turn.begin_assistant_block()
@@ -525,6 +525,9 @@ class MainWindow(QMainWindow):
                 self.transcript.add_global_notice(message, level=level)
             return
         if message:
+            if kind in RETRY_NOTICE_KINDS and self.current_turn is not None:
+                self.current_turn.add_notice(message, level=level)
+                self.transcript.notify_content_changed()
             timeout_ms = 6000 if kind == "checkpoint_compact" else 1800
             self._show_transient_status_message(message, timeout_ms=timeout_ms)
 
@@ -668,7 +671,6 @@ class MainWindow(QMainWindow):
     def _handle_initialized(self, payload: dict) -> None:
         self._apply_runtime_payload(payload, restore_transcript=True)
         self._set_status_visual("Ready", success=True)
-        self.status_meta.setText("")
         self._set_input_enabled(True)
         self._handle_checkpoint_notice(payload)
 
@@ -938,7 +940,7 @@ class MainWindow(QMainWindow):
 
     def _handle_tool_change_rejected(self, message: str) -> None:
         self.tools_panel.fail_server_pending(message)
-        self.status_meta.setText(message)
+        self._show_transient_status_message(message)
 
     def _handle_session_changed(self, snapshot: dict) -> None:
         self._apply_runtime_payload(snapshot, restore_transcript="transcript" in snapshot)
@@ -993,8 +995,9 @@ class MainWindow(QMainWindow):
             self.help_text.setMarkdown(payload.get("help_markdown", ""))
         self.sidebar.set_sessions(payload.get("sessions", []), self.active_session_id)
         if restore_transcript:
-            self.current_turn = None
             self.transcript.load_transcript(payload.get("transcript"))
+            latest_turn = self.transcript.last_turn()
+            self.current_turn = latest_turn if latest_turn is not None and not latest_turn.finished else None
             self._clear_user_choice_request()
             self._clear_approval_request()
         pending_user_choice = payload.get("pending_user_choice") if isinstance(payload, dict) else None

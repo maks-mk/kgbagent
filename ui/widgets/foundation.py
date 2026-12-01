@@ -13,7 +13,7 @@ from typing import Any
 import qtawesome as qta
 from PySide6.QtCore import QMimeData, QRectF, QRegularExpression, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QKeySequence, QPainter, QPen, QPixmap, QSyntaxHighlighter, QTextCharFormat, QTextCursor, QTextFormat
-from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QSizePolicy, QTextBrowser, QTextEdit, QToolButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QSizePolicy, QStyle, QStyleOptionButton, QStylePainter, QTextBrowser, QTextEdit, QToolButton, QVBoxLayout, QWidget
 
 from ui.theme import (
     ACCENT_BLUE,
@@ -912,6 +912,29 @@ class DiffBlockWidget(QFrame):
         self.copy_button.setIcon(_fa_icon("fa5s.copy", color=TEXT_MUTED, size=13))
 
 
+class _ElidingHeaderButton(QPushButton):
+    """Keep the trailing statistics visible when the header is narrow."""
+
+    def __init__(self, title: str, parent: QWidget) -> None:
+        super().__init__(title, parent)
+        self.setMinimumWidth(1)
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        self.setToolTip(title)
+
+    def paintEvent(self, event) -> None:
+        overflow = self.sizeHint().width() - self.width()
+        if overflow <= 0:
+            super().paintEvent(event)
+            return
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        text_width = max(0, option.fontMetrics.horizontalAdvance(option.text) - overflow)
+        option.text = option.fontMetrics.elidedText(option.text, Qt.ElideRight, text_width)
+        painter = QStylePainter(self)
+        painter.drawControl(QStyle.CE_PushButton, option)
+        painter.end()
+
+
 class CollapsibleSection(QFrame):
     def __init__(
         self,
@@ -921,20 +944,24 @@ class CollapsibleSection(QFrame):
         indent: int = 0,
         content_margins: tuple[int, int, int, int] | None = None,
         parent: QWidget | None = None,
+        *,
+        header_detail: QWidget | None = None,
+        chevron: bool = False,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("ToolExpandablePanel")
         self.setFrameShape(QFrame.NoFrame)
         self.setAttribute(Qt.WA_StyledBackground, True)
-        self.toggle_button = QPushButton(self)
+        self._toggle_glyph = "chevron" if chevron else "caret"
+        button_type = QPushButton if header_detail is None else _ElidingHeaderButton
+        self.toggle_button = button_type(title, self)
         self.toggle_button.setObjectName("ToolExpandableToggle")
-        self.toggle_button.setText(title)
         self.toggle_button.setCheckable(True)
         self.toggle_button.setChecked(expanded)
         self.toggle_button.setFlat(True)
         self.toggle_button.setCursor(Qt.PointingHandCursor)
         self.toggle_button.setMinimumHeight(20)
-        self.toggle_button.setIconSize(QSize(8, 8))
+        self.toggle_button.setIconSize(QSize(11, 11) if chevron else QSize(8, 8))
         self._set_toggle_icon(expanded)
 
         self.content = content
@@ -952,16 +979,23 @@ class CollapsibleSection(QFrame):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        layout.addWidget(self.toggle_button)
+        if header_detail is None:
+            layout.addWidget(self.toggle_button)
+        else:
+            header = QHBoxLayout()
+            header.setSpacing(6)
+            header.addWidget(self.toggle_button, 0, Qt.AlignVCenter)
+            header.addWidget(header_detail, 1)
+            layout.addLayout(header)
         layout.addWidget(self.content_container)
         self.toggle_button.toggled.connect(self.set_expanded)
 
     def _set_toggle_icon(self, expanded: bool) -> None:
         variant = str(self.property("variant") or "").strip().lower()
         icon_color = TEXT_MUTED if variant == "thoughts" else (TEXT_PRIMARY if expanded else TEXT_MUTED)
-        self.toggle_button.setIcon(
-            _fa_icon("fa5s.caret-down" if expanded else "fa5s.caret-right", color=icon_color, size=10)
-        )
+        direction = "down" if expanded else "right"
+        size = 11 if self._toggle_glyph == "chevron" else 10
+        self.toggle_button.setIcon(_fa_icon(f"fa5s.{self._toggle_glyph}-{direction}", color=icon_color, size=size))
 
     def set_expanded(self, expanded: bool) -> None:
         if self.toggle_button.isChecked() != expanded:

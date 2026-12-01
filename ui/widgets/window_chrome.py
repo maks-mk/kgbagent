@@ -4,7 +4,7 @@ from PySide6.QtCore import QEvent, QObject, QPoint, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPaintEvent
 from PySide6.QtWidgets import (
     QApplication, QDialog, QFileDialog, QHBoxLayout, QLabel,
-    QStyle, QToolButton, QVBoxLayout, QWidget,
+    QStyle, QToolButton, QWidget,
 )
 
 from ui.theme import SURFACE_DIALOG, TEXT_PRIMARY, TEXT_SECONDARY, build_stylesheet
@@ -39,18 +39,18 @@ class _DialogTitleBar(QWidget):
         self._drag_offset: QPoint | None = None
         layout = QHBoxLayout(self)
         layout.setContentsMargins(10, 6, 6, 6)
-        title = QLabel(dialog.windowTitle())
-        title.setObjectName("DialogWindowTitle")
-        title.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        dialog.windowTitleChanged.connect(title.setText)
-        layout.addWidget(title, 1)
-        close = QToolButton()
-        close.setObjectName("SidebarGhostButton")
-        close.setText("×")
-        close.setAccessibleName("Close dialog")
-        close.setToolTip("Close")
-        close.clicked.connect(dialog.close)
-        layout.addWidget(close)
+        self._title = QLabel(dialog.windowTitle())
+        self._title.setObjectName("DialogWindowTitle")
+        self._title.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        dialog.windowTitleChanged.connect(self._title.setText)
+        layout.addWidget(self._title, 1)
+        self._close_button = QToolButton()
+        self._close_button.setObjectName("SidebarGhostButton")
+        self._close_button.setText("×")
+        self._close_button.setAccessibleName("Close dialog")
+        self._close_button.setToolTip("Close")
+        self._close_button.clicked.connect(dialog.close)
+        layout.addWidget(self._close_button)
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
@@ -76,11 +76,11 @@ class _DialogTitleBar(QWidget):
 class MainWindowTitleBar(_DialogTitleBar):
     """Frameless main-window caption with the usual three window controls."""
 
-    def __init__(self, window: QWidget) -> None:
+    def __init__(self, window: QWidget, left_controls: QWidget | None = None, right_buttons: QWidget | None = None) -> None:
         super().__init__(window)
         self.setObjectName("MainWindowTitleBar")
         layout = self.layout()
-        close = self.findChild(QToolButton, "SidebarGhostButton")
+        close = self._close_button
         close.setObjectName("WindowCloseButton")
         close.setText("")
         close.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_TitleBarCloseButton))
@@ -92,10 +92,32 @@ class MainWindowTitleBar(_DialogTitleBar):
         self.minimize_button.clicked.connect(window.showMinimized)
         self.maximize_button = QToolButton()
         self.maximize_button.clicked.connect(self._toggle_maximized)
-        layout.insertWidget(layout.count() - 1, self.minimize_button)
-        layout.insertWidget(layout.count() - 1, self.maximize_button)
         for button in (self.minimize_button, self.maximize_button, close):
             button.setFixedSize(42, 28)
+
+        layout.setContentsMargins(4, 0, 4, 0)
+        layout.setSpacing(8)
+        layout.setStretchFactor(self._title, 0)
+        layout.setAlignment(self._title, Qt.AlignVCenter)
+        self._title.setAlignment(Qt.AlignCenter)
+        layout.removeWidget(close)
+
+        leading = QHBoxLayout()
+        if left_controls is not None:
+            leading.addWidget(left_controls, 0, Qt.AlignVCenter)
+        leading.addStretch(1)
+        layout.insertLayout(0, leading, 1)
+
+        trailing = QHBoxLayout()
+        trailing.setSpacing(4)
+        trailing.addStretch(1)
+        if right_buttons is not None:
+            trailing.addWidget(right_buttons, 0, Qt.AlignVCenter)
+            trailing.addSpacing(8)
+        for button in (self.minimize_button, self.maximize_button, close):
+            trailing.addWidget(button, 0, Qt.AlignVCenter)
+        layout.addLayout(trailing, 1)
+
         window.installEventFilter(self)
         self._sync_window_state()
 
@@ -132,17 +154,6 @@ class MainWindowTitleBar(_DialogTitleBar):
             event.accept()
             return
         super().mouseDoubleClickEvent(event)
-
-
-def build_main_window_header(window: QWidget, menu: QWidget) -> QWidget:
-    header = QWidget(window)
-    header.setObjectName("MainWindowHeader")
-    layout = QVBoxLayout(header)
-    layout.setContentsMargins(0, 0, 0, 0)
-    layout.setSpacing(0)
-    layout.addWidget(MainWindowTitleBar(window))
-    layout.addWidget(menu)
-    return header
 
 
 class _DialogChromeFilter(QObject):

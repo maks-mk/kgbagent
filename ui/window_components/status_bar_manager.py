@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QLabel, QStatusBar
 @dataclass(frozen=True)
 class StatusBarBuildResult:
     status_bar: QStatusBar
+    status_line_label: QLabel
     runtime_meta_label: QLabel
 
 
@@ -23,21 +24,22 @@ class StatusBarManager:
         status_bar = QStatusBar(self.window)
         status_bar.setSizeGripEnabled(False)
 
+        status_line_label = QLabel("Initializing runtime…")
+        status_line_label.setObjectName("StatusBarState")
+        status_line_label.setAccessibleName("Run status")
+        status_bar.addWidget(status_line_label)
+
         runtime_meta_label = QLabel("")
         runtime_meta_label.setObjectName("StatusBarMeta")
         runtime_meta_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        status_bar.addPermanentWidget(runtime_meta_label, 1)
+        runtime_meta_label.setMinimumWidth(1)
+        status_bar.addPermanentWidget(runtime_meta_label)
 
         return StatusBarBuildResult(
             status_bar=status_bar,
+            status_line_label=status_line_label,
             runtime_meta_label=runtime_meta_label,
         )
-
-    def set_primary_status_message(self, label: str) -> None:
-        text = str(label or "").strip()
-        status_bar = self.window.statusBar()
-        if status_bar is not None:
-            status_bar.showMessage(text)
 
     def show_transient_status_message(self, label: str, timeout_ms: int = 1800) -> None:
         text = str(label or "").strip()
@@ -48,17 +50,16 @@ class StatusBarManager:
             status_bar.showMessage(text, max(0, int(timeout_ms)))
 
     def set_status_visual(self, label: str, *, busy: bool = False, success: bool = False, error: bool = False) -> None:
-        self.window.status_text.setText(label)
-        self.window.top_status_chip.setText(label)
-        self.window.top_status_chip.setProperty(
-            "statusState",
-            "busy" if busy else "success" if success else "error" if error else "idle",
-        )
-        style = self.window.top_status_chip.style()
-        if style is not None:
-            style.unpolish(self.window.top_status_chip)
-            style.polish(self.window.top_status_chip)
-        self.set_primary_status_message(label)
+        status = self.window.status_line_label
+        status.setText(label)
+        state = "error" if error else "busy" if busy else "success" if success else "idle"
+        if status.property("statusState") != state:
+            status.setProperty("statusState", state)
+            style = status.style()
+            style.unpolish(status)
+            style.polish(status)
+        if error:
+            self.window.statusBar().clearMessage()
 
     def update_env_info(self, snapshot: dict) -> None:
         cwd = os.getcwd()

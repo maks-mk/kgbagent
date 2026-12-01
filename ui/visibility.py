@@ -18,6 +18,10 @@ def is_hidden_internal_message(message: Any) -> bool:
     return bool(internal) and internal.get("visible_in_ui") is False
 
 
+def is_terminal_handoff(message: Any) -> bool:
+    return get_agent_internal_metadata(message).get("kind") in {"loop_budget_handoff", "tool_issue_handoff"}
+
+
 def get_internal_ui_notice(message: Any) -> str:
     internal = get_agent_internal_metadata(message)
     if not internal or internal.get("visible_in_ui") is not False:

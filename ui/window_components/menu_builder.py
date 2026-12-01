@@ -6,7 +6,6 @@ from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QHBoxLayout,
-    QLabel,
     QMenuBar,
     QSizePolicy,
     QToolButton,
@@ -24,15 +23,13 @@ class MenuBuildResult:
     settings_action: QAction
     info_action: QAction
     quit_action: QAction
-    status_text: QLabel
-    status_meta: QLabel
-    top_status_chip: QLabel
     new_project_button: QToolButton
     sidebar_toggle_button: QToolButton
     new_session_button: QToolButton
     settings_button: QToolButton
     info_button: QToolButton
-    menu_widget: QWidget
+    left_controls: QWidget
+    right_buttons: QWidget
 
 
 class MenuBuilder:
@@ -74,15 +71,6 @@ class MenuBuilder:
         view_menu.addAction(settings_action)
         view_menu.addAction(info_action)
 
-        status_text = QLabel("Initializing runtime…")
-        status_text.setObjectName("StatusLabel")
-        status_meta = QLabel("")
-        status_meta.setObjectName("MetaText")
-        top_status_chip = QLabel("Initializing runtime…")
-        top_status_chip.setObjectName("TopStatusChip")
-        top_status_chip.setAccessibleName("Run status")
-        top_status_chip.setAccessibleDescription("Displays the current agent run status")
-
         new_project_button = self._build_tool_button(
             "fa5s.folder-open",
             tooltip="Open new project folder",
@@ -114,7 +102,6 @@ class MenuBuilder:
         right_layout = QHBoxLayout(right_buttons)
         right_layout.setContentsMargins(0, 2, 4, 2)
         right_layout.setSpacing(6)
-        right_layout.addWidget(top_status_chip, 0, Qt.AlignVCenter)
         right_layout.addWidget(new_project_button)
         right_layout.addWidget(new_session_button)
         right_layout.addWidget(settings_button)
@@ -128,30 +115,19 @@ class MenuBuilder:
         left_layout.addWidget(sidebar_toggle_button)
         left_layout.addWidget(actual_menu)
 
-        top_bar = QWidget()
-        top_bar.setObjectName("MainWindowTopBar")
-        top_layout = QHBoxLayout(top_bar)
-        top_layout.setContentsMargins(0, 0, 0, 0)
-        top_layout.setSpacing(0)
-        top_layout.addWidget(left_controls, 0, Qt.AlignVCenter)
-        top_layout.addStretch(1)
-        top_layout.addWidget(right_buttons, 0, Qt.AlignVCenter)
-
         return MenuBuildResult(
             toggle_sidebar_action=toggle_sidebar_action,
             new_session_action=new_session_action,
             settings_action=settings_action,
             info_action=info_action,
             quit_action=quit_action,
-            status_text=status_text,
-            status_meta=status_meta,
-            top_status_chip=top_status_chip,
             new_project_button=new_project_button,
             sidebar_toggle_button=sidebar_toggle_button,
             new_session_button=new_session_button,
             settings_button=settings_button,
             info_button=info_button,
-            menu_widget=top_bar,
+            left_controls=left_controls,
+            right_buttons=right_buttons,
         )
 
     def _build_tool_button(self, icon=None, *, tooltip: str, status_tip: str) -> QToolButton:

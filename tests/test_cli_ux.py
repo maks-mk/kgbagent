@@ -24,9 +24,9 @@ from core.tool_policy import ToolMetadata
 from ui.runtime import build_runtime_snapshot, summarize_approval_request
 from ui.runtime_worker import AgentRunWorker, AgentRuntimeController
 from ui.streaming import StreamEvent, StreamProcessor
-from ui.theme import BORDER, ERROR_RED, FILENAME_BLUE, SUCCESS_GREEN, SURFACE_BG, SURFACE_CARD, TEXT_ERROR, TEXT_MUTED, TEXT_WARNING, build_stylesheet
+from ui.theme import BORDER, ERROR_RED, FILENAME_BLUE, SUCCESS_GREEN, SURFACE_BG, SURFACE_CARD, SURFACE_DIALOG, TEXT_ERROR, TEXT_MUTED, TEXT_PRIMARY, TEXT_WARNING, build_stylesheet
 from ui.widgets.composer import _ComposerMentionItemWidget
-from ui.widgets.foundation import AutoTextBrowser, CodeBlockWidget, CopySafePlainTextEdit, DiffBlockWidget, TRANSCRIPT_MAX_WIDTH
+from ui.widgets.foundation import AutoTextBrowser, CodeBlockWidget, CopySafePlainTextEdit, DiffBlockWidget, TRANSCRIPT_MAX_WIDTH, _fa_icon
 from ui.widgets.messages import AssistantMessageWidget, NoticeWidget, SpinnerGlyph
 from ui.widgets.sidebar import SessionListModel
 from ui.widgets.transcript import ConversationTurnWidget
@@ -1135,6 +1135,52 @@ class GuiUxTests(unittest.TestCase):
 
         self.assertIn("API: responses", self.window.runtime_meta_label.text())
         self.assertIn("LLM API mode: responses", self.window.runtime_meta_label.toolTip())
+
+    def test_main_window_header_centers_the_title_between_menu_and_buttons(self):
+        from PySide6.QtWidgets import QMenuBar
+
+        self._show_ready_window()
+        header = self.window.menuWidget()
+        menu = header.findChild(QMenuBar)
+        title = header.findChild(QLabel, "DialogWindowTitle")
+        self.assertEqual([action.text() for action in menu.actions()], ["File", "View"])
+        self.assertEqual(title.text(), self.window.windowTitle())
+
+        for width in (1300, self.window.minimumWidth()):
+            with self.subTest(width=width):
+                self.window.resize(width, 670)
+                self._process_events()
+                center = title.mapTo(header, title.rect().center())
+                self.assertLessEqual(abs(center.x() - header.rect().center().x()), 1)
+                self.assertIsNone(header.childAt(center))
+                controls = [
+                    self.window.sidebar_toggle_button, menu, title,
+                    self.window.new_project_button, self.window.info_button, header.minimize_button,
+                ]
+                for left, right in zip(controls, controls[1:]):
+                    self.assertLess(left.mapTo(header, left.rect().topRight()).x(), right.mapTo(header, QPoint()).x())
+                for widget in controls:
+                    y = widget.mapTo(header, widget.rect().center()).y()
+                    self.assertLessEqual(abs(y - center.y()), 2)
+
+    def test_status_bar_restores_ready_after_a_transient_message(self):
+        self._show_ready_window()
+        bar = self.window.statusBar()
+        bar.clearMessage()
+        label = self.window.status_line_label
+        self.assertIs(label.parentWidget(), bar)
+        self.assertEqual(label.text(), "Ready")
+        self.assertTrue(label.isVisible())
+        self.assertLess(label.x(), self.window.runtime_meta_label.x())
+
+        self.window._show_transient_status_message("Stopped", timeout_ms=60)
+        self.assertEqual(bar.currentMessage(), "Stopped")
+        self.assertFalse(label.isVisible())
+        self.assertTrue(self.window.runtime_meta_label.isVisible())
+        self._wait_for_gui(100)
+        self.assertEqual(bar.currentMessage(), "")
+        self.assertTrue(label.isVisible())
+        self.assertEqual(label.text(), "Ready")
 
     def test_runtime_snapshot_reports_chat_mode_for_non_openai_providers(self):
         session = type(
@@ -3979,11 +4025,98 @@ class GuiUxTests(unittest.TestCase):
         self.window._handle_event(StreamEvent("run_finished", {"stats": "3.1s   In: 5328   Out: 106"}))
 
         self.assertEqual(self.window.current_turn.block_kinds(), ["user", "stats"])
-        self.assertEqual(self.window.status_meta.text(), "")
+        self.assertEqual(self.window.status_line_label.text(), "Ready")
         stats_widget = self.window.current_turn.layout().itemAt(1).widget()
-        labels = [label.text() for label in stats_widget.findChildren(QLabel)]
-        self.assertTrue(any("3.1s" in text and "Out: 106" in text for text in labels))
-        self.assertFalse(any("[dim]" in text for text in labels))
+        self.assertIn("3.1s", stats_widget.findChild(QLabel, "TurnWorkLabel").text())
+        self.assertEqual(stats_widget.findChild(QLabel, "MetaText").text(), "In: 5328   Out: 106")
+
+    def test_completed_turn_hides_work_and_recovered_error_behind_keyboard_toggle(self):
+        self._show_ready_window()
+        emit = self.window._handle_event
+        emit(StreamEvent("run_started", {"text": "Find the result"}))
+        emit(StreamEvent("assistant_delta", {"full_text": "Checking files", "sequence": 1}))
+        emit(StreamEvent("tool_finished", {
+            "tool_id": "a", "name": "read_file", "args": {"path": "absent"},
+            "content": "Missing file", "is_error": True,
+        }))
+        turn = self.window.current_turn
+        self.assertIsNone(turn.work_section)
+        emit(StreamEvent("assistant_boundary", {}))
+        emit(StreamEvent("assistant_commit", {"full_text": "The **final** answer."}))
+        emit(StreamEvent("run_finished", {"duration": 97, "stats": "1m 37s  ↓ 900  ↑ 20", "has_final_answer": True}))
+        self._process_events()
+        section = turn.work_section
+        button = section.toggle_button
+        partial, final = turn.assistant_segments
+        self.assertEqual(button.text(), "Worked for 1m 37s · 1 tool error")
+        self.assertEqual(button.font().pointSizeF(), 11)
+        self.assertLess(section.content.layout().spacing(), turn.layout().spacing())
+        self.assertLess(partial.content_layout.contentsMargins().top(), final.content_layout.contentsMargins().top())
+        self.assertTrue(final.isVisible())
+        self.assertEqual(final.markdown(), "The **final** answer.")
+        self.assertFalse(partial.isVisible())
+        self.assertFalse(turn.tool_group.isVisible())
+        self.assertEqual(turn.layout().indexOf(section), 1)
+        self.assertEqual(turn.layout().indexOf(final), 2)
+        self.assertLessEqual(button.x(), 1)
+        stats_row = section.findChild(QWidget, "RunStatsRow")
+        stats = stats_row.findChild(QLabel, "MetaText")
+        check = stats_row.findChild(QLabel, "RunStatsCheck")
+        self.assertEqual(stats.text(), "↓ 900  ↑ 20")
+        button.setFocus()
+        for expanded in (False, True, False):
+            if expanded != button.isChecked():
+                QTest.keyClick(button, Qt.Key_Space)
+                self._process_events()
+            self.assertTrue(stats.isVisible())
+            self.assertEqual(stats.mapTo(section, stats.rect().topRight()).x(), section.contentsRect().right())
+            center_y = stats.mapTo(section, stats.rect().center()).y()
+            self.assertLessEqual(abs(center_y - button.geometry().center().y()), 1)
+            self.assertLessEqual(abs(center_y - check.mapTo(section, check.rect().center()).y()), 1)
+            self.assertEqual(partial.isVisible(), expanded)
+            self.assertEqual(turn.tool_group.isVisible(), expanded)
+            self.assertEqual(button.isChecked(), expanded)
+            glyph = "fa5s.chevron-down" if expanded else "fa5s.chevron-right"
+            color = TEXT_PRIMARY if expanded else TEXT_MUTED
+            self.assertEqual(button.icon().cacheKey(), _fa_icon(glyph, color=color, size=11).cacheKey())
+            self.assertTrue(final.isVisible())
+            self.assertEqual(len(turn.assistant_segments), 2)
+            if expanded:
+                # Sample the gap between the preamble and the tool group.
+                gap = partial.mapTo(turn, QPoint(partial.width() // 2, partial.height() + 1))
+                pixmap = turn.grab()
+                self.assertEqual(pixmap.toImage().pixelColor(gap * pixmap.devicePixelRatio()).name(), SURFACE_DIALOG)
+
+    def test_terminal_error_remains_visible_when_partial_work_is_folded(self):
+        self._show_ready_window()
+        emit = self.window._handle_event
+        emit(StreamEvent("run_started", {"text": "Inspect"}))
+        emit(StreamEvent("assistant_delta", {"full_text": "Partially received"}))
+        emit(StreamEvent("run_failed", {"message": "Provider disconnected", "duration": 4}))
+        turn = self.window.current_turn
+        button = turn.work_section.toggle_button
+        self.assertTrue(button.isChecked())
+        self.assertEqual(button.text(), "Run failed after 4s")
+        diagnostic, = turn.findChildren(NoticeWidget)
+        self.assertEqual(diagnostic.text_label.text(), "Provider disconnected")
+        button.click()
+        self._process_events()
+        self.assertFalse(turn.assistant_segments[0].isVisible())
+        self.assertTrue(diagnostic.isVisible())
+
+    def test_force_stop_finishes_live_tools_and_keeps_restart_reason_visible(self):
+        self._show_ready_window()
+        emit = self.window._handle_event
+        emit(StreamEvent("run_started", {"text": "Inspect"}))
+        emit(StreamEvent("tool_started", {"tool_id": "a", "name": "read_file", "args": {"path": "test"}}))
+        emit(StreamEvent("run_failed", {"forced": True, "message": "Stopped by user. Worker restarted."}))
+        turn = self.window.current_turn
+        self.assertEqual(turn.tool_cards["a"].payload["interruption_reason"], "cancelled")
+        self.assertEqual(turn.work_section.toggle_button.text(), "Stopped")
+        self.assertTrue(turn.work_section.toggle_button.isChecked())
+        turn.work_section.toggle_button.click()
+        self._process_events()
+        self.assertTrue(any(w.isVisible() and "Worker restarted" in w.text_label.text() for w in turn.findChildren(NoticeWidget)))
 
     def test_inline_approval_card_resumes_controller_with_selected_choice(self):
         self.window._handle_initialized(self._snapshot_payload())

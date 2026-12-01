@@ -1,20 +1,32 @@
 from __future__ import annotations
 
-
+import re
 from typing import Any
 
 from core.text_replay import assistant_replay_remainder, common_prefix_length, normalized_replay_text, similar_prefix_boundary
+from core.text_utils import format_elapsed_seconds
 
-from PySide6.QtCore import QTimer, Qt
+from PySide6.QtCore import QTimer, Qt, Signal
 from PySide6.QtWidgets import QHBoxLayout, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget
 
-from .foundation import TRANSCRIPT_MAX_WIDTH, _fa_icon
+from .foundation import CollapsibleSection, TRANSCRIPT_MAX_WIDTH, _fa_icon
 from .messages import AssistantMessageWidget, NoticeWidget, RunStatsWidget, StatusIndicatorWidget, UserMessageWidget
 from .tool_group import ToolGroupWidget
 from .tools import ToolCardWidget
 
 
+def _split_run_stats(stats: str) -> tuple[str, str]:
+    # Saved runs include elapsed time before the token counts.
+    stats = " ".join(stats.splitlines()).strip()
+    match = re.match(r"(?:\d+m\s+)?(?:\d+(?:\.\d+)?|<1)s(?=\s|$)", stats)
+    if match is None:
+        return "", stats
+    return match.group(), stats[match.end():].lstrip()
+
+
 class ConversationTurnWidget(QWidget):
+    work_toggle_pressed = Signal(QWidget)
+
     def __init__(
         self,
         user_text: str,
@@ -34,6 +46,8 @@ class ConversationTurnWidget(QWidget):
         self.tool_cards: dict[str, ToolCardWidget] = {}
         self.tool_group: ToolGroupWidget | None = None
         self.status_widget: StatusIndicatorWidget | None = None
+        self.work_section: CollapsibleSection | None = None
+        self.finished = False
         self._append_block("user", UserMessageWidget(user_text, attachments=list(attachments or []), parent=self))
 
     @staticmethod
@@ -219,13 +233,113 @@ class ConversationTurnWidget(QWidget):
             stream=str(payload.get("stream", "stdout") or "stdout"),
         )
 
-    def complete(self, stats: str) -> None:
-        # Set to False to hide run statistics.
-        show_run_stats = True
-        if show_run_stats and stats:
-            self._append_block("stats", RunStatsWidget(stats, parent=self))
+    def complete(
+        self, stats: str = "", *, outcome: str = "completed", duration: float | None = None,
+        message: str = "", has_final_answer: bool = True,
+    ) -> None:
+        if self.finished:
+            return
+        self.finished = True
+        self.clear_status()
+        self.set_assistant_streaming(False)
+        if outcome in {"stopped", "failed"}:
+            for tool_id, card in self.tool_cards.items():
+                if card.payload.get("phase") != "finished":
+                    self.finish_tool({
+                        "tool_id": tool_id, "is_error": True,
+                        "content": "Stopped by user." if outcome == "stopped" else message or "Run failed",
+                        "interrupted": True, "interruption_reason": "cancelled" if outcome == "stopped" else "stream_error",
+                    })
+        # A preamble followed by tools is not a final answer, even when the
+        # stream ended normally. Notices and statistics are not model output.
+        final = None
+        if outcome == "completed" and has_final_answer and not self._force_new_assistant_block:
+            for kind, widget in reversed(self._timeline):
+                if kind == "assistant":
+                    final = widget
+                    break
+                if kind == "tool_group":
+                    break
+        work = [widget for kind, widget in self._timeline if kind != "user" and widget is not final]
+        if work or stats:
+            label_outcome = "incomplete" if outcome == "completed" and final is None else outcome
+            elapsed, counts = _split_run_stats(stats or "")
+            title = self._work_title(label_outcome, duration, elapsed)
+            stats_widget = None
+            if counts or not work:
+                stats_widget = RunStatsWidget(counts, self, heading="" if work else title)
+                self._timeline.append(("stats", stats_widget))
+            if work:
+                self._group_work(work, title, expanded=final is None, stats=stats_widget)
+            elif stats_widget is not None:
+                self._layout.insertWidget(1, stats_widget)
+            self._layout.setContentsMargins(0, 0, 0, 12)
+        if outcome == "failed":
+            self.add_notice(message or "Run failed", level="error")
+        elif outcome == "stopped" and (message or not (work or stats)):
+            self._layout.addWidget(NoticeWidget(message or "Stopped", parent=self))
+        elif outcome == "completed" and not has_final_answer and (message or not (work or stats)):
+            self._layout.addWidget(NoticeWidget(message or "No final answer", level="warning", parent=self))
 
-    def restore_blocks(self, blocks: list[dict[str, Any]]) -> None:
+    def _group_work(self, work: list[QWidget], title: str, *, expanded: bool, stats: RunStatsWidget | None) -> None:
+        content = QWidget()
+        content.setObjectName("TurnWorkBody")
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(2)
+        for widget in work:
+            if isinstance(widget, AssistantMessageWidget):
+                widget.use_compact_spacing()
+            self._layout.removeWidget(widget)
+            layout.addWidget(widget)
+        self.work_section = CollapsibleSection(
+            title, content, expanded=expanded, content_margins=(0, 1, 0, 2), parent=self,
+            header_detail=stats, chevron=True,
+        )
+        self.work_section.setObjectName("TurnWorkSection")
+        self.work_section.content_container.setObjectName("TurnWorkContent")
+        button = self.work_section.toggle_button
+        button.setObjectName("TurnWorkToggle")
+        button.setAccessibleDescription("Show or hide intermediate messages and tool results")
+        button.setFocusPolicy(Qt.StrongFocus)
+        button.setLayoutDirection(Qt.RightToLeft)
+        if stats is None:
+            self.work_section.layout().setAlignment(button, Qt.AlignLeft | Qt.AlignAbsolute)
+        button.pressed.connect(self._work_header_pressed)
+        self._layout.insertWidget(1, self.work_section)
+
+    def _work_header_pressed(self) -> None:
+        self.work_toggle_pressed.emit(self.work_section.toggle_button)
+
+    def _work_title(self, outcome: str, duration: float | None, elapsed: str) -> str:
+        if duration is not None:
+            elapsed = "<1s" if duration < 1 else format_elapsed_seconds(round(duration))
+        if outcome == "stopped":
+            title = f"Stopped after {elapsed}" if elapsed else "Stopped"
+        elif outcome == "failed":
+            title = f"Run failed after {elapsed}" if elapsed else "Run failed"
+        elif outcome == "incomplete":
+            title = f"No final answer · {elapsed}" if elapsed else "No final answer"
+        else:
+            title = f"Worked for {elapsed}" if elapsed else "Work details"
+        errors = sum(
+            1 for card in self.tool_cards.values()
+            if card.payload.get("is_error") and card.payload.get("interruption_reason") != "cancelled"
+        )
+        if errors:
+            title += f" · {errors} tool error" + ("s" if errors != 1 else "")
+        elif any(kind == "notice" for kind, _ in self._timeline):
+            title += " · see notices"
+        return title
+
+    def restore_blocks(
+        self, blocks: list[dict[str, Any]], result: dict | None = None, *, has_final_answer: bool = True,
+    ) -> None:
+        stats = ""
+        result = result or {}
+        outcome = result.get("outcome", "completed")
+        has_final_answer = has_final_answer and result.get("has_final_answer", True)
+        message = result.get("message", "")
         for block in blocks:
             block_type = block.get("type")
             if block_type == "assistant":
@@ -237,16 +351,26 @@ class ConversationTurnWidget(QWidget):
                 if payload:
                     self.finish_tool(payload)
             elif block_type == "notice":
-                message = str(block.get("message", "") or "").strip()
+                notice = str(block.get("message", "") or "").strip()
                 level = str(block.get("level") or "info")
-                if message and level == "error":
-                    self.add_notice(message, level)
+                if notice and level == "error":
+                    if not result and block is blocks[-1]:
+                        outcome, message = "failed", notice
+                    else:
+                        self.add_notice(notice, level)
             elif block_type == "stats":
                 stats = str(block.get("stats", "") or "").strip()
-                if stats:
-                    self.complete(stats)
-        if self.tool_group is not None:
+        for notice in result.get("retry_notices", []):
+            self.add_notice(notice, "warning")
+        if outcome == "stopped" and message == "Stopped by user.":
+            message = ""
+        if self.tool_group is not None and outcome == "completed" and has_final_answer:
             self.tool_group.collapse()
+        if outcome != "open":
+            self.complete(
+                result.get("stats") or stats, outcome=outcome, duration=result.get("duration"),
+                message=message, has_final_answer=has_final_answer,
+            )
 
     def block_kinds(self) -> list[str]:
         return [kind for kind, _widget in self._timeline]
@@ -362,6 +486,7 @@ class ChatTranscriptWidget(QWidget):
     def start_turn(self, user_text: str, attachments: list[dict[str, Any]] | None = None) -> ConversationTurnWidget:
         self._history_anchor = None
         turn = ConversationTurnWidget(user_text, attachments=attachments, parent=self.column)
+        turn.work_toggle_pressed.connect(self._anchor_viewport_to)
         self.layout.insertWidget(self.layout.count() - 1, turn)
         self.notify_content_changed(force=True)
         return turn
@@ -397,7 +522,11 @@ class ChatTranscriptWidget(QWidget):
             attachments=list(data.get("attachments", []) or []), parent=self.column,
         )
         turn.hide()
-        turn.restore_blocks(list(data.get("blocks", []) or []))
+        turn.work_toggle_pressed.connect(self._anchor_viewport_to)
+        turn.restore_blocks(
+            list(data.get("blocks", []) or []), data.get("result"),
+            has_final_answer=data.get("has_final_answer", True),
+        )
         self.layout.insertWidget(index, turn)
         turn.show()
 
@@ -410,12 +539,7 @@ class ChatTranscriptWidget(QWidget):
             self._history_button.setEnabled(not self._loading_history)
             self._history_button.setVisible(bool(self._older_turns))
 
-    def load_older_turns(self) -> None:
-        if self._loading_history or not self._older_turns:
-            return
-        # Anchor an existing widget rather than a scroll-range estimate: wrapped
-        # Markdown has variable heights and the history button may disappear.
-        anchor = self.layout.itemAt(1).widget()
+    def _anchor_viewport_to(self, anchor: QWidget) -> None:
         self._history_anchor = (
             anchor, anchor.mapTo(self.scroll.viewport(), anchor.rect().topLeft()).y()
         )
@@ -425,6 +549,11 @@ class ChatTranscriptWidget(QWidget):
         self._range_follow_force = False
         self._pending_force_scroll = False
         self._auto_follow_enabled = False
+
+    def load_older_turns(self) -> None:
+        if self._loading_history or not self._older_turns:
+            return
+        self._anchor_viewport_to(self.layout.itemAt(1).widget())
         self._loading_history = True
         self._update_history_button()
         # Paint the busy label before synchronous widget construction blocks

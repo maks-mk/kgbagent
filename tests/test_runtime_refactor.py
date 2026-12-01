@@ -6304,13 +6304,20 @@ class RuntimeRefactorTests(unittest.IsolatedAsyncioTestCase):
     async def test_worker_accumulates_tokens_across_stream_repair(self):
         for failed in (True, False):
             with self.subTest(failed=failed):
-                worker, inputs, _ = self._make_token_usage_worker([
+                worker, inputs, events = self._make_token_usage_worker([
                     self._token_usage_events("first", 40000, 100)
                     + ([ConnectionError("Connection reset by peer")] if failed else []),
                     self._token_usage_events("retry", 2000, 100),
                 ], repairs=[[], ["repaired missing tool output"], []])
                 await worker._start_run_async("Request")
                 self.assertEqual(inputs[1], None)
+                terminal = [event for event in events if event.type in {"run_failed", "run_finished"}]
+                self.assertEqual([event.type for event in terminal], ["run_finished"])
+                turn_id = inputs[0]["messages"][0].id
+                saved = worker.current_session.turn_results[turn_id]
+                self.assertEqual(saved["outcome"], "completed")
+                self.assertTrue(saved["has_final_answer"])
+                self.assertEqual(len(saved["retry_notices"]), 1)
                 self.assertIn("↓ 42000", worker.current_session.last_run_stats)
                 self.assertIn("↑ 200", worker.current_session.last_run_stats)
 
@@ -6322,6 +6329,34 @@ class RuntimeRefactorTests(unittest.IsolatedAsyncioTestCase):
             await worker._start_run_async("Request")
         self.assertIsNone(worker._active_run_token_tracker)
         self.assertEqual(worker._active_run_elapsed_seconds, 0.0)
+
+    async def test_terminal_handoff_keeps_its_public_reason_and_does_not_promote_a_preamble(self):
+        handoff = AIMessage(content="internal handoff", additional_kwargs={"agent_internal": {
+            "kind": "loop_budget_handoff", "visible_in_ui": False, "ui_notice": "Step limit reached.",
+        }})
+        worker, inputs, events = self._make_token_usage_worker([[
+            {"type": "updates", "data": {"agent": {"messages": [AIMessage(content="Checking.")]}}},
+            {"type": "updates", "data": {"recovery": {"messages": [handoff]}}},
+        ]])
+        await worker._start_run_async("Inspect")
+        result = worker.current_session.turn_results[inputs[0]["messages"][0].id]
+        self.assertFalse(result["has_final_answer"])
+        self.assertEqual(result["message"], "Step limit reached.")
+        self.assertEqual([event.payload["message"] for event in events if event.type == "run_finished"], [result["message"]])
+
+    async def test_only_a_post_tool_answer_completes_the_visible_response(self):
+        preamble = AIMessage(content="Checking.", tool_calls=[{"id": "a", "name": "read_file", "args": {"path": "x"}}])
+        tool_result = ToolMessage(content="File missing", status="error", tool_call_id="a", name="read_file")
+        steps = [
+            {"type": "updates", "data": {"agent": {"messages": [preamble]}}},
+            {"type": "updates", "data": {"tools": {"messages": [tool_result]}}},
+        ]
+        final = {"type": "updates", "data": {"agent": {"messages": [AIMessage(content="File x is missing.")]}}}
+        worker, inputs, _ = self._make_token_usage_worker([steps, [*steps, final]])
+        await worker._start_run_async("Inspect")
+        await worker._start_run_async("Inspect")
+        records = [worker.current_session.turn_results[state["messages"][0].id] for state in inputs]
+        self.assertEqual([record["has_final_answer"] for record in records], [False, True])
 
     async def test_worker_accumulates_tokens_across_repeated_interrupts(self):
         interrupt = {"type": "updates", "data": {

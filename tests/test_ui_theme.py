@@ -49,18 +49,18 @@ class UiThemeTests(unittest.TestCase):
                     colored_rules[selectors.strip()] = color.upper()
         self.assertEqual(colored_rules, content_colors)
 
-    def test_top_status_colors_are_monochrome_in_every_state(self):
-        chip = QLabel("Ready")
-        self.addCleanup(chip.deleteLater)
-        chip.setObjectName("TopStatusChip")
-        chip.setStyleSheet(build_stylesheet())
+    def test_status_bar_colors_are_monochrome_in_every_state(self):
+        label = QLabel("Ready")
+        self.addCleanup(label.deleteLater)
+        label.setObjectName("StatusBarState")
+        label.setStyleSheet(build_stylesheet())
         for state in ("idle", "busy", "success", "error"):
             with self.subTest(state=state):
-                chip.setProperty("statusState", state)
-                chip.style().unpolish(chip)
-                chip.style().polish(chip)
-                self.assert_monochrome(chip.palette().color(QPalette.Window))
-                self.assert_monochrome(chip.palette().color(QPalette.WindowText))
+                label.setProperty("statusState", state)
+                label.style().unpolish(label)
+                label.style().polish(label)
+                self.assert_monochrome(label.palette().color(QPalette.Window))
+                self.assert_monochrome(label.palette().color(QPalette.WindowText))
 
     def test_save_and_saved_have_distinct_monochrome_colors(self):
         with mock.patch.object(ModelSettingsDialog, "_schedule_fetch"):

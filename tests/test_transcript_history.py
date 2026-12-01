@@ -71,6 +71,107 @@ class TranscriptHistoryTests(unittest.TestCase):
             widget.close()
             widget.deleteLater()
 
+    def test_opening_long_work_preserves_header_position_and_final_answer(self):
+        from PySide6.QtTest import QTest
+
+        widget = ChatTranscriptWidget()
+        widget.resize(680, 400)
+        widget.show()
+        try:
+            widget.load_transcript({"turns": [
+                {"user_text": "Earlier", "blocks": [{"type": "assistant", "markdown": "Earlier text " * 400}]},
+                {"user_text": "Inspect", "blocks": [
+                    {"type": "assistant", "markdown": "Work log " * 800},
+                    {"type": "assistant", "markdown": "Final answer"},
+                ], "result": {"outcome": "completed", "duration": 97}},
+            ]})
+            QTest.qWait(200)
+            turn = widget.last_turn()
+            toggle = turn.work_section.toggle_button
+            top = toggle.rect().topLeft()
+            before = toggle.mapTo(widget.scroll.viewport(), top).y()
+            toggle.click()
+            QTest.qWait(250)
+            after = toggle.mapTo(widget.scroll.viewport(), top).y()
+            self.assertLessEqual(abs(before - after), 1)
+            self.assertTrue(turn.assistant_segments[0].isVisible())
+            self.assertIs(turn.assistant_segments[-1].parentWidget(), turn)
+        finally:
+            widget.close()
+            widget.deleteLater()
+
+    def test_restored_open_incomplete_and_direct_answers(self):
+        for result, finished, disclosure in [
+            ({"outcome": "open"}, False, False),
+            ({"outcome": "completed", "has_final_answer": False}, True, True),
+            ({"outcome": "completed", "has_final_answer": True}, True, False),
+        ]:
+            with self.subTest(result=result):
+                turn = ConversationTurnWidget("Inspect")
+                turn.restore_blocks([{"type": "assistant", "markdown": "One message"}], result)
+                self.assertEqual(turn.finished, finished)
+                self.assertEqual(turn.work_section is not None, disclosure)
+                if disclosure:
+                    self.assertTrue(turn.work_section.toggle_button.isChecked())
+                    self.assertEqual(turn.work_section.toggle_button.text(), "No final answer")
+                turn.deleteLater()
+
+    def test_restored_answer_with_only_stats_has_a_static_header_above_the_answer(self):
+        from PySide6.QtWidgets import QLabel, QWidget
+
+        turn = ConversationTurnWidget("Inspect")
+        try:
+            turn.restore_blocks([
+                {"type": "assistant", "markdown": "Done."},
+                {"type": "stats", "stats": "27.3s  ↓ 53158  ↑ 1037"},
+            ])
+            self.assertIsNone(turn.work_section)
+            row = turn.findChild(QWidget, "RunStatsRow")
+            self.assertEqual(turn.layout().indexOf(row), 1)
+            self.assertEqual(turn.layout().indexOf(turn.assistant_segments[0]), 2)
+            self.assertEqual(row.findChild(QLabel, "TurnWorkLabel").text(), "Worked for 27.3s")
+            stats = row.findChild(QLabel, "MetaText")
+            check = row.findChild(QLabel, "RunStatsCheck")
+            self.assertEqual(stats.text(), "↓ 53158  ↑ 1037")
+            self.assertFalse(stats.wordWrap())
+            turn.show()
+            for width in (740, 320):
+                turn.resize(width, turn.sizeHint().height())
+                self.app.processEvents()
+                self.assertTrue(stats.isVisible())
+                self.assertGreaterEqual(stats.contentsRect().width(), stats.fontMetrics().horizontalAdvance(stats.text()))
+                self.assertEqual(stats.mapTo(turn, stats.rect().topRight()).x(), width - 1)
+                center_y = stats.mapTo(row, stats.rect().center()).y()
+                self.assertLessEqual(abs(check.mapTo(row, check.rect().center()).y() - center_y), 1)
+        finally:
+            turn.close()
+            turn.deleteLater()
+
+    def test_narrow_work_header_keeps_both_token_counts_inside_the_viewport(self):
+        from PySide6.QtWidgets import QLabel, QWidget
+
+        view = ChatTranscriptWidget()
+        view.resize(280, 300)
+        view.show()
+        try:
+            turn = view.start_turn("Inspect")
+            turn.finish_tool({"tool_id": "a", "name": "read_file", "content": "Missing file", "is_error": True})
+            turn.add_assistant_message("Done.")
+            turn.complete("1m 37s  ↓ 153158  ↑ 1037", duration=97)
+            section = turn.work_section
+            stats = section.findChild(QWidget, "RunStatsRow").findChild(QLabel, "MetaText")
+            self.assertIn("1 tool error", section.toggle_button.text())
+            viewport = view.scroll.viewport()
+            for expanded in (False, True):
+                section.set_expanded(expanded)
+                self.app.processEvents()
+                self.assertEqual(stats.text(), "↓ 153158  ↑ 1037")
+                self.assertGreaterEqual(stats.contentsRect().width(), stats.fontMetrics().horizontalAdvance(stats.text()))
+                self.assertEqual(stats.mapTo(viewport, stats.rect().topRight()).x(), viewport.rect().right())
+        finally:
+            view.close()
+            view.deleteLater()
+
     def test_pending_follow_is_cancelled_when_loading_older_history(self):
         from PySide6.QtTest import QTest
 
