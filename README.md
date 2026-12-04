@@ -12,9 +12,7 @@
 Запуск из исходников: `python main.py`  
 Сборка в portable `.exe` для Windows: `build.bat`
 
-<div align="center">
-  <img src="./img/ui.jpg" alt="KGB|Agent" width="800">
-</div>
+https://github.com/user-attachments/assets/447f0345-db18-43f2-b20a-c6815a7dd182
 
 ## Цель проекта
 
