@@ -12,7 +12,9 @@
 Запуск из исходников: `python main.py`  
 Сборка в portable `.exe` для Windows: `build.bat`
 
-https://github.com/user-attachments/assets/447f0345-db18-43f2-b20a-c6815a7dd182
+
+
+https://github.com/user-attachments/assets/7d0dc869-1c6f-4394-aaab-ca8eb972fdc5
 
 ---
 
