@@ -385,10 +385,32 @@ def build_stylesheet() -> str:
         border-radius: {SOFT_RADIUS_SM}px;
     }}
 
-    QLabel#ImageAttachmentThumb {{
+    QToolButton#ImageAttachmentThumb {{
         background: {APPROVAL_DIALOG_CARD};
-        border: none;
-        border-radius: {SOFT_RADIUS_SM}px;
+        border: 1px solid {BORDER};
+        border-radius: {SOFT_RADIUS_MD}px;
+        padding: 1px;
+    }}
+
+    QToolButton#ImageAttachmentThumb:hover,
+    QToolButton#ImageAttachmentThumb:focus {{
+        border-color: {TEXT_MUTED};
+    }}
+
+    QWidget#ToolImageGallery {{
+        background: {SURFACE_DIALOG};
+        border-left: 1px solid {BORDER};
+    }}
+
+    QWidget#ImageGalleryViewport,
+    QWidget#ImageGalleryRow {{
+        background: {SURFACE_DIALOG};
+    }}
+
+    QWidget#ImagePreviewViewport,
+    QLabel#ImagePreviewCanvas {{
+        background: {SURFACE_PROJECTS};
+        color: {TEXT_MUTED};
     }}
 
     QToolButton#ImageAttachmentRemoveButton {{
@@ -2483,6 +2505,10 @@ def build_stylesheet() -> str:
         border-radius: {SOFT_RADIUS_MD + 4}px;
         padding: 10px 14px;
         margin: 1px 0px;
+    }}
+
+    QMenu#ComposerPopupMenu[hasSubmenus="true"]::item {{
+        padding-right: 28px;
     }}
 
     QMenu#ComposerPopupMenu::item:selected {{

@@ -24,7 +24,7 @@ from core.summarize_policy import summary_progress_payload, token_model_name
 from core.text_utils import build_mcp_tool_ui_labels, build_tool_ui_labels, format_tool_output, prepare_markdown_for_render
 from core.tool_args import canonicalize_tool_args
 from core.tool_policy import ToolMetadata
-from ui.tool_message_utils import extract_tool_args
+from ui.tool_message_utils import extract_read_images, extract_tool_args
 from ui.visibility import get_internal_ui_notice, is_hidden_internal_message, is_terminal_handoff
 
 APPROVAL_MODE_PROMPT = "prompt"
@@ -587,17 +587,29 @@ def build_transcript_payload(
     turns: list[dict[str, Any]] = []
     pending_tool_calls: dict[str, dict[str, Any]] = {}
     current_turn: dict[str, Any] | None = None
+    retry_draft = None
     for message in source_messages or []:
         if isinstance(message, HumanMessage):
             text, attachments = extract_user_turn_data(message.content)
             text = text.strip()
             if not text and not attachments:
                 continue
+            turn_id = str(message.id)
+            result = (turn_results or {}).get(turn_id)
+            pending_tool_calls.clear()
+            if result and result.get("retry_in_composer"):
+                current_turn = None
+                retry_draft = {
+                    "turn_id": turn_id,
+                    "text": text,
+                    "attachments": attachments,
+                    "message": result.get("message", ""),
+                }
+                continue
+            retry_draft = None
             current_turn = {"user_text": text, "attachments": attachments, "blocks": [], "has_final_answer": False}
-            result = (turn_results or {}).get(str(message.id))
             if result:
                 current_turn["result"] = result
-            pending_tool_calls.clear()
             turns.append(current_turn)
             continue
 
@@ -683,6 +695,7 @@ def build_transcript_payload(
                 )
             else:
                 labels = build_tool_ui_labels(tool_name, tool_args, phase="finished", is_error=is_error)
+            images = extract_read_images(message.content) if tool_name == "read_images" and labels.get("source_kind") != "mcp" else []
             current_turn["_after_tool"] = True
             current_turn["blocks"].append(
                 {
@@ -703,13 +716,14 @@ def build_transcript_payload(
                         "is_error": is_error,
                         "duration": None,
                         "diff": _diff_from_tool_content(content),
+                        **({"images": images} if images else {}),
                     },
                 }
             )
 
-    if pending and turns and "result" not in turns[-1]:
+    if pending and not retry_draft and turns and "result" not in turns[-1]:
         turns[-1]["result"] = {"outcome": "open"}
-    if normalized_last_run_stats and turns and "result" not in turns[-1]:
+    if normalized_last_run_stats and not retry_draft and turns and "result" not in turns[-1]:
         last_turn = turns[-1]
         blocks = last_turn.setdefault("blocks", [])
         if blocks and not any(isinstance(block, dict) and block.get("type") == "stats" for block in blocks):
@@ -733,6 +747,7 @@ def build_transcript_payload(
             )
         ),
         "turns": turns,
+        **({"retry_draft": retry_draft} if retry_draft is not None else {}),
     }
 
 

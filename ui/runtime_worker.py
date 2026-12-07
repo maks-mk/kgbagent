@@ -29,6 +29,7 @@ from core.multimodal import (
 )
 from core.run_logger import JsonlRunLogger
 from core.session_store import SessionSnapshot, SessionStore
+from core.session_utils import prepare_new_turn_messages
 from core.text_utils import TokenTracker
 from ui.runtime_payloads import (
     APPROVAL_MODE_ALWAYS,
@@ -45,7 +46,7 @@ from ui.runtime_payloads import (
 )
 
 from ui.runtime_session import RuntimeSessionCoordinator
-from ui.streaming import RETRY_NOTICE_KINDS, StreamEvent, StreamProcessor
+from ui.streaming import StreamEvent, StreamProcessor
 
 logger = logging.getLogger("agent")
 
@@ -136,7 +137,7 @@ class AgentRunWorker(QObject):
         self._pending_user_choice_type = ""
         self._active_run_elapsed_seconds = 0.0
         self._active_turn_id = ""
-        self._retry_notices: list[str] = []
+        self._active_turn_has_progress = False
         self._active_run_token_tracker: TokenTracker | None = None
         self._active_request_has_images = False
         self._coordinator = RuntimeSessionCoordinator(self)
@@ -297,8 +298,8 @@ class AgentRunWorker(QObject):
         # whether it will repair the stream and continue the same turn.
         if event.type in {"run_finished", "run_failed"}:
             return
-        if event.type == "summary_notice" and event.payload.get("kind") in RETRY_NOTICE_KINDS:
-            self._retry_notices.append(event.payload["message"])
+        if event.type in {"assistant_delta", "assistant_commit", "tool_started", "tool_finished", "cli_output"}:
+            self._active_turn_has_progress = True
         if event.type == "cache_hit":
             payload = event.payload if isinstance(event.payload, dict) else {}
             try:
@@ -350,19 +351,19 @@ class AgentRunWorker(QObject):
         has_final_answer: bool = False, error_details: dict | None = None,
     ) -> None:
         result = {"outcome": outcome, "duration": self._active_run_elapsed_seconds, "has_final_answer": has_final_answer}
+        turn_id = self._active_turn_id
+        if outcome == "failed" and turn_id and not self._active_turn_has_progress:
+            result["retry_in_composer"] = True
         if stats:
             result["stats"] = stats
         if message:
             result["message"] = message
-        if self._retry_notices:
-            result["retry_notices"] = list(self._retry_notices)
         if self.current_session is not None and (self._active_turn_id or outcome == "completed"):
             self.current_session.last_run_stats = stats
             self._save_turn_result(result, touch=True)
         self._active_turn_id = ""
-        self._retry_notices.clear()
         event_type = "run_finished" if outcome == "completed" else "run_failed"
-        self.event_emitted.emit(StreamEvent(event_type, {**(error_details or {}), **result}))
+        self.event_emitted.emit(StreamEvent(event_type, {**(error_details or {}), **result, "turn_id": turn_id}))
 
     @Slot()
     def initialize(self) -> None:
@@ -636,7 +637,7 @@ class AgentRunWorker(QObject):
             self._log_ui_run_event("pre_run_session_repair", repaired_count=len(repair_notices))
         initial_state = build_initial_state(request_payload, session_id=self.current_session.session_id)
         self._active_turn_id = initial_state["run_id"]
-        self._retry_notices.clear()
+        self._active_turn_has_progress = False
         self._save_turn_result({"outcome": "open"}, touch=False)
         self.event_emitted.emit(
             StreamEvent(
@@ -644,9 +645,12 @@ class AgentRunWorker(QObject):
                 {
                     "text": request_payload["text"],
                     "attachments": request_payload["attachments"],
+                    "turn_id": self._active_turn_id,
                 },
             )
         )
+        previous_state = await load_state_values(self.agent_app, self.current_session.thread_id)
+        initial_state.update(prepare_new_turn_messages(previous_state, initial_state["messages"][0]))
         await self._run_graph_payload(initial_state)
 
     # --- Stream-interruption recovery helpers ---
@@ -665,10 +669,19 @@ class AgentRunWorker(QObject):
         effective_base = base_delay * 1.5 if error_kind == "rate_limit" else base_delay
         return effective_base * (2 ** attempt) + random.uniform(0, effective_base)
 
+    def _emit_stream_repair_status(self, attempt: int, max_attempts: int) -> None:
+        self._emit_stream_event(StreamEvent("status_changed", {
+            "label": f"Resuming provider stream... {attempt}/{max_attempts}",
+            "node": "agent",
+            "phase": "retrying",
+        }))
+
     async def _run_graph_payload(self, payload: dict | Command | None) -> None:
         if self._active_run_token_tracker is None:
             self._active_run_token_tracker = TokenTracker()
         try:
+            if isinstance(payload, Command):
+                self._active_turn_has_progress = True
             if isinstance(payload, Command) and not self._active_turn_id and self.current_session.turn_results:
                 values = await load_state_values(self.agent_app, self.current_session.thread_id)
                 turn_id = values.get("run_id", "")
@@ -676,7 +689,6 @@ class AgentRunWorker(QObject):
                 if saved.get("outcome") == "open":
                     self._active_turn_id = turn_id
                     self._active_run_elapsed_seconds = saved.get("duration", 0.0)
-                    self._retry_notices = list(saved.get("retry_notices", []))
             started_at = time.monotonic() - self._active_run_elapsed_seconds
             stream_repair_resume_attempts = 0
             max_stream_repair_resumes = max(0, min(int(getattr(self.config, "max_retries", 1) or 1), 2))
@@ -748,20 +760,7 @@ class AgentRunWorker(QObject):
                             error_kind=error_info["kind"],
                             backoff_seconds=round(backoff, 2),
                         )
-                        self._emit_stream_event(
-                            StreamEvent(
-                                "summary_notice",
-                                {
-                                    "message": (
-                                        f"Provider stream interrupted ({error_info['label']}). "
-                                        "History was repaired automatically; "
-                                        f"continuing the run in {backoff:.1f}s…"
-                                    ),
-                                    "kind": "stream_repair_auto_continue",
-                                    "level": "warning",
-                                },
-                            )
-                        )
+                        self._emit_stream_repair_status(stream_repair_resume_attempts, max_stream_repair_resumes)
                         await asyncio.sleep(backoff)
                         payload = None
                         continue
@@ -790,20 +789,7 @@ class AgentRunWorker(QObject):
                             repaired_count=len(repair_notices),
                             backoff_seconds=round(backoff, 2),
                         )
-                        self._emit_stream_event(
-                            StreamEvent(
-                                "summary_notice",
-                                {
-                                    "message": (
-                                        "Provider stream ended with an incomplete tool call. "
-                                        "History was repaired automatically; "
-                                        f"continuing the run in {backoff:.1f}s..."
-                                    ),
-                                    "kind": "stream_repair_auto_continue",
-                                    "level": "warning",
-                                },
-                            )
-                        )
+                        self._emit_stream_repair_status(stream_repair_resume_attempts, max_stream_repair_resumes)
                         await asyncio.sleep(backoff)
                         payload = None
                         continue
@@ -827,11 +813,11 @@ class AgentRunWorker(QObject):
                     self._set_busy(False)
                     return
 
+                self._active_turn_has_progress = True
                 interrupt_kind = str((result.interrupt or {}).get("kind", "") or "")
                 if self._active_turn_id:
                     self._save_turn_result({
                         "outcome": "open", "duration": self._active_run_elapsed_seconds,
-                        "retry_notices": list(self._retry_notices),
                     }, touch=False)
                 if interrupt_kind == "user_choice":
                     self._awaiting_approval = True
@@ -1555,7 +1541,6 @@ class AgentRuntimeController(QObject):
         result = {
             "outcome": "stopped", "has_final_answer": False, "forced": True,
             "message": "Stopped by user. The provider did not respond to cancellation, so the runtime worker was restarted.",
-            "retry_notices": list(getattr(worker, "_retry_notices", ())),
         }
         self.event_emitted.emit(StreamEvent("run_failed", result))
         self._worker_busy = False

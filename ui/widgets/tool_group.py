@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 from collections import Counter
+from typing import Any
 
 from PySide6.QtCore import QAbstractAnimation, QEasingCurve, QPropertyAnimation, QSize, Qt
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
 from core.text_utils import read_file_request_paths
+from .attachments import ImageAttachmentStripWidget
 from .foundation import _fa_icon
 from .tools import ToolCardWidget
 from ui.theme import TEXT_ERROR, TEXT_SUCCESS, TEXT_MUTED
@@ -35,6 +37,7 @@ class ToolGroupWidget(QFrame):
         # of them.
         self._loose_cards: list[ToolCardWidget] = []
         self._subgroups: list["ToolGroupWidget"] = []
+        self.image_gallery: ImageAttachmentStripWidget | None = None
         self._collapsed = False
         self._completed = False
         self._completion_announced = False
@@ -116,9 +119,18 @@ class ToolGroupWidget(QFrame):
             if paths:
                 return len(paths)
         paths = args.get("paths") if isinstance(args, dict) else None
+        if not paths and isinstance(args, dict) and card.payload.get("name") == "read_images":
+            paths = next((args[key] for key in ("path", "file_path", "filepath", "files", "images") if args.get(key)), None)
         if isinstance(paths, (list, tuple)):
             return max(1, sum(1 for item in paths if str(item).strip()))
         return 1
+
+    @staticmethod
+    def _is_image_read(payload: dict[str, Any]) -> bool:
+        return payload.get("name") == "read_images" and payload.get("source_kind") != "mcp"
+
+    def accepts_tool(self, payload: dict[str, Any]) -> bool:
+        return not self._tools or self._is_image_read(self._tools[0].payload) == self._is_image_read(payload)
 
     @staticmethod
     def _tool_role(card: ToolCardWidget) -> str:
@@ -181,7 +193,11 @@ class ToolGroupWidget(QFrame):
         if titles:
             action_title, completed_title, singular, plural = titles
             title = completed_title if completed else action_title
-            counted = sum(self._card_target_count(tool) for tool in self._tools)
+            counted = sum(
+                len(tool.payload["images"]) if completed and role == "read_images" and tool.payload.get("images")
+                else self._card_target_count(tool)
+                for tool in self._tools
+            )
             noun = self._pluralize(counted, singular, plural)
             return f"{title} {counted} {noun}"
         action_titles = {
@@ -256,6 +272,7 @@ class ToolGroupWidget(QFrame):
         else:
             self._sync_header()
         self._maybe_fold()
+        self._sync_image_gallery()
 
     def _maybe_fold(self) -> None:
         # Nested sub-groups never fold again; only the top-level group manages
@@ -307,6 +324,25 @@ class ToolGroupWidget(QFrame):
         # area over the fold threshold, e.g. when every tool was announced up
         # front and they resolve one by one.
         self._maybe_fold()
+        self._sync_image_gallery()
+
+    def _sync_image_gallery(self) -> None:
+        images = []
+        for card in self._loose_cards:
+            entries = card.payload.get("images")
+            if not entries or not self._tool_is_finished(card):
+                continue
+            images.extend(entries)
+            skipped_paths = any(line.startswith("Skipped ") for line in str(card.payload.get("content", "")).splitlines())
+            # Keep the ordinary tool details accessible on errors and partial results.
+            card.setVisible(
+                bool(card.payload.get("is_error")) or skipped_paths or len(entries) < self._card_target_count(card)
+            )
+        if images and self.image_gallery is None:
+            self.image_gallery = ImageAttachmentStripWidget(thumb_size=84, gallery=True, parent=self.container)
+            self.inner.insertWidget(len(self._subgroups), self.image_gallery)
+        if self.image_gallery is not None:
+            self.image_gallery.set_attachments(images)
 
     def _set_container_expanded(self, expanded: bool, *, animated: bool = True) -> None:
         target_height = self.container.sizeHint().height()
@@ -346,7 +382,9 @@ class ToolGroupWidget(QFrame):
         self.container.setMaximumHeight(16777215 if expanded else 0)
         self.container.setVisible(expanded)
 
-    def collapse(self) -> None:
+    def collapse(self, *, automatic: bool = False) -> None:
+        if automatic and any(tool.payload.get("images") for tool in self._tools):
+            return
         self._completed = bool(self._tools) and all(self._tool_is_finished(tool) for tool in self._tools)
         if self._completed:
             self._completion_announced = True
@@ -389,6 +427,8 @@ class ToolGroupWidget(QFrame):
             # pending/running.
             if self._is_subgroup:
                 done_icon = _fa_icon("fa5s.layer-group", color=TEXT_SUCCESS, size=9)
+            elif self._group_role() == "read_images" and any(tool.payload.get("images") for tool in self._tools):
+                done_icon = _fa_icon("fa5s.images", color=TEXT_MUTED, size=12)
             else:
                 done_icon = _fa_icon("fa5s.check-circle", color=TEXT_SUCCESS, size=9)
             if errors > 0:

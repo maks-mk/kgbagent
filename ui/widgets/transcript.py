@@ -135,13 +135,13 @@ class ConversationTurnWidget(QWidget):
             if not segment_text:
                 self._assistant_markdown = markdown
                 return
-            self.tool_group.collapse()
+            self._collapse_recent_tool_groups()
             segment = self._ensure_assistant_segment()
             segment.set_content(segment_text)
             self._assistant_markdown = markdown
             return
         if resumes_after_tool_group:
-            self.tool_group.collapse()
+            self._collapse_recent_tool_groups()
 
         segment = self._ensure_assistant_segment()
 
@@ -172,7 +172,7 @@ class ConversationTurnWidget(QWidget):
 
     def add_assistant_message(self, markdown: str) -> AssistantMessageWidget:
         if self.tool_group is not None and (not self._timeline or self._timeline[-1][0] != "assistant"):
-            self.tool_group.collapse()
+            self._collapse_recent_tool_groups()
         segment = AssistantMessageWidget(parent=self)
         segment.set_content(markdown)
         self.assistant_segments.append(segment)
@@ -180,13 +180,23 @@ class ConversationTurnWidget(QWidget):
         self._assistant_markdown = markdown
         return segment
 
+    def _collapse_recent_tool_groups(self) -> None:
+        for kind, widget in reversed(self._timeline):
+            if kind == "assistant":
+                break
+            if isinstance(widget, ToolGroupWidget):
+                widget.collapse(automatic=True)
+
     def start_tool(self, payload: dict[str, Any]) -> ToolCardWidget:
         self.set_assistant_streaming(False)
         self._remove_trailing_empty_assistant_segment()
         tool_id = payload.get("tool_id", "")
         card = self.tool_cards.get(tool_id)
         if card is None:
-            if self.tool_group is None or not self._timeline or self._timeline[-1][0] != "tool_group":
+            if (
+                self.tool_group is None or not self._timeline or self._timeline[-1][0] != "tool_group"
+                or not self.tool_group.accepts_tool(payload)
+            ):
                 self.tool_group = ToolGroupWidget(parent=self)
                 self._append_block("tool_group", self.tool_group)
             card = ToolCardWidget(payload, parent=self.tool_group.container)
@@ -360,12 +370,10 @@ class ConversationTurnWidget(QWidget):
                         self.add_notice(notice, level)
             elif block_type == "stats":
                 stats = str(block.get("stats", "") or "").strip()
-        for notice in result.get("retry_notices", []):
-            self.add_notice(notice, "warning")
         if outcome == "stopped" and message == "Stopped by user.":
             message = ""
         if self.tool_group is not None and outcome == "completed" and has_final_answer:
-            self.tool_group.collapse()
+            self._collapse_recent_tool_groups()
         if outcome != "open":
             self.complete(
                 result.get("stats") or stats, outcome=outcome, duration=result.get("duration"),
@@ -490,6 +498,14 @@ class ChatTranscriptWidget(QWidget):
         self.layout.insertWidget(self.layout.count() - 1, turn)
         self.notify_content_changed(force=True)
         return turn
+
+    def remove_turn(self, turn: ConversationTurnWidget) -> None:
+        if self._history_anchor is not None and self._history_anchor[0] is turn:
+            self._history_anchor = None
+        self.layout.removeWidget(turn)
+        turn.hide()
+        turn.deleteLater()
+        self.notify_content_changed()
 
     def load_transcript(self, payload: dict[str, Any] | None) -> None:
         self.setUpdatesEnabled(False)

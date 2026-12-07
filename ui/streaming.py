@@ -30,7 +30,7 @@ from core.text_utils import (
 )
 from core.reasoning_debug import debug_event, elapsed_since, log_unknown_fields, now, preview_value
 from core.tool_args import canonicalize_tool_args
-from ui.tool_message_utils import extract_tool_args, extract_tool_duration
+from ui.tool_message_utils import extract_read_images, extract_tool_args, extract_tool_duration
 from ui.visibility import get_internal_ui_notice, is_hidden_internal_message, is_terminal_handoff
 
 DIFF_REGEX = re.compile(r"```diff\r?\n(.*?)```", re.DOTALL)
@@ -60,7 +60,6 @@ _TEXT_TOOL_CALL_START_RE = re.compile(r"call:[A-Za-z_][\w.-]*\s*\{", re.DOTALL)
 _TEXT_TOOL_CALL_END = "<tool_call|>"
 _AGENT_WORKING_LABEL = "Working..."
 _AGENT_THINKING_LABEL = "Thinking..."
-RETRY_NOTICE_KINDS = frozenset({"stream_repair_auto_continue", "provider_retry", "api_key_rotated"})
 logger = logging.getLogger("agent")
 reasoning_logger = logging.getLogger("agent.reasoning_debug")
 
@@ -606,10 +605,7 @@ class StreamProcessor:
         if payload.get("type") == "summary_progress":
             self._emit("summary_progress", {key: value for key, value in payload.items() if key != "type"})
             return
-        if payload.get("type") == "api_key_rotated":
-            self._handle_api_key_rotated(payload)
-            return
-        if payload.get("type") == "provider_retry":
+        if payload.get("type") in ("api_key_rotated", "provider_retry"):
             self._handle_provider_retry(payload)
             return
         if payload.get("type") == "tool_batch_started":
@@ -638,71 +634,40 @@ class StreamProcessor:
                 return
             self._handle_tool_result(message)
             return
-        if payload.get("type") != "status_changed":
-            return
+        if payload.get("type") == "status_changed":
+            self._emit_custom_status({key: value for key, value in payload.items() if key != "type"})
 
+    def _emit_custom_status(self, payload: Dict[str, Any]) -> None:
         label = str(payload.get("label") or "").strip()
         if not label:
             return
         node = str(payload.get("node") or self.active_node or "agent")
         self.active_node = node
         self._last_status = (node, label)
-        status_payload = {key: value for key, value in payload.items() if key != "type"}
-        status_payload.setdefault("node", node)
+        status_payload = {**payload, "node": node}
         status_payload.setdefault("elapsed", self._elapsed_seconds())
         status_payload.setdefault("elapsed_text", self._status_elapsed_text())
         status_payload.setdefault("phase", self._status_phase())
         self._emit("status_changed", status_payload)
 
-    def _handle_api_key_rotated(self, payload: Dict[str, Any]) -> None:
-        """Restart the assistant section after an API-key rotation mid-run.
-
-        Tokens already streamed by the failed key belong to an aborted response.
-        The retry on the next key streams a fresh answer, so the partial text
-        must be closed as its own section instead of being concatenated with
-        the replayed response.
-        """
-        error_kind = str(payload.get("error_kind") or "").strip()
-        notice = "Provider key limit reached; switching to the next API key and retrying."
-        if error_kind:
-            notice = f"Provider key limit reached ({error_kind}); switching to the next API key and retrying."
-        self._emit(
-            "summary_notice",
-            {
-                "message": notice,
-                "kind": "api_key_rotated",
-                "level": "warning",
-            },
-        )
-        self._emit_interrupted_tool_results(reason="stream_error")
-        self._begin_assistant_stream_section()
-        # The next key regenerates the answer from scratch; its opening may
-        # legitimately match the aborted partial text, so the previous-section
-        # replay guard must not strip it.
-        self._previous_assistant_section_text = ""
-
     def _handle_provider_retry(self, payload: Dict[str, Any]) -> None:
-        """Reconcile UI state when the LLM node transparently retries a request.
-
-        A transient provider failure (e.g. the upstream peer closing the
-        connection mid-stream) aborts the current attempt after partial content
-        has streamed. That partial content can include tool_use deltas that
-        already rendered a "preparing" tool card. The retry regenerates the
-        whole turn from scratch with fresh tool-call ids, so the aborted
-        attempt's card is never matched to a real result and would hang as if
-        still executing. Finalize those orphan cards as interrupted and start a
-        fresh assistant section so the regenerated turn renders cleanly.
-        """
-        self._emit("summary_notice", {
-            "kind": "provider_retry", "level": "warning",
-            "message": "The provider request was interrupted and is being retried.",
-        })
+        """Close the partial response and tool cards before a fresh attempt."""
         self._emit_interrupted_tool_results(reason="stream_error")
         self._begin_assistant_stream_section()
         # The retry regenerates the answer from scratch; its opening may
         # legitimately match the aborted partial text, so the previous-section
         # replay guard must not strip it.
         self._previous_assistant_section_text = ""
+
+        retry_number = payload.get("retry_number")
+        max_attempts = payload.get("max_attempts")
+        if isinstance(retry_number, int) and isinstance(max_attempts, int) and 0 < retry_number <= max_attempts:
+            label = "Retrying with next API key" if payload.get("type") == "api_key_rotated" else "Retrying provider request"
+            self._emit_custom_status({
+                "node": payload.get("node"),
+                "label": f"{label}... {retry_number}/{max_attempts}",
+                "phase": "retrying",
+            })
 
     def _handle_rejected_tool_calls(self, payload: Dict[str, Any]) -> None:
         """Finalize cards of tool calls the agent dropped before execution.
@@ -2027,6 +1992,10 @@ class StreamProcessor:
             "diff_blocks": diff_blocks,
         }
         payload.update(self._build_tool_event_payload(tool_id, tool_name, tool_args, phase="finished", is_error=is_error))
+        if tool_name == "read_images" and payload.get("source_kind") != "mcp":
+            images = extract_read_images(message.content)
+            if images:
+                payload["images"] = images
         if is_repaired_stream_interruption:
             payload.update(
                 {

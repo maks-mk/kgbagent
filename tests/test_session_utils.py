@@ -2,9 +2,10 @@ import types
 import unittest
 from pathlib import Path
 
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langgraph.graph.message import add_messages
 
-from core.session_utils import repair_session_if_needed
+from core.session_utils import prepare_new_turn_messages, repair_session_if_needed
 from core.config import AgentConfig
 from core.nodes import AgentNodes
 
@@ -23,6 +24,24 @@ class _FakeAgentApp:
 
 
 class SessionRepairTests(unittest.IsolatedAsyncioTestCase):
+    def test_new_turn_preserves_legacy_transcript_and_completed_tool_history(self):
+        history = [
+            HumanMessage(content="Inspect the file", id="worked"),
+            AIMessage(content="", tool_calls=[{"id": "read", "name": "read_file", "args": {}}], id="call"),
+            ToolMessage(content="File contents", tool_call_id="read", id="result"),
+            HumanMessage(content="Failed in an older run", id="failed-1"),
+            SystemMessage(content="System instructions", id="system"),
+            HumanMessage(content=[{"type": "image", "path": "failed.png"}], id="failed-2"),
+        ]
+        request = HumanMessage(content="New request", id="new")
+        update = prepare_new_turn_messages({"messages": history}, request)
+
+        self.assertEqual(
+            [message.id for message in add_messages(history, update["messages"])],
+            ["worked", "call", "result", "system", "new"],
+        )
+        self.assertEqual(update["transcript_messages"], [*history, request])
+
     async def test_repair_inserts_interrupted_tool_message_for_missing_tool_output(self):
         app = _FakeAgentApp(
             [

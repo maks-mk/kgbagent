@@ -34,6 +34,7 @@ class ComposerStateController:
     def __init__(self, window) -> None:
         self.window = window
         self._drafts: dict[str, tuple[str, list[dict]]] = {}
+        self._restored_retry_ids: dict[str, str] = {}
         self.excess_characters = 0
 
     def switch_draft(self, previous_id: str, session_id: str) -> None:
@@ -50,6 +51,22 @@ class ComposerStateController:
         listed = {item["session_id"] for item in sessions if item.get("session_id")}
         for session_id in self._drafts.keys() - listed:
             del self._drafts[session_id]
+        for session_id in self._restored_retry_ids.keys() - listed:
+            del self._restored_retry_ids[session_id]
+
+    def restore_failed_request(self, request: dict) -> None:
+        window = self.window
+        turn_id = request["turn_id"]
+        session_id = window.active_session_id
+        if self._restored_retry_ids.get(session_id) == turn_id:
+            return
+        self._restored_retry_ids[session_id] = turn_id
+        if not window.composer.toPlainText() and not window.draft_image_attachments:
+            window.composer.setPlainText(request.get("text", ""))
+            window.composer.moveCursor(QTextCursor.MoveOperation.End)
+            self.append_draft_image_attachments(request.get("attachments"))
+        message = request.get("message") or "The request failed."
+        self.show_composer_notice(message, level="error")
 
     def on_text_changed(self) -> None:
         text = self.window.composer.toPlainText()
@@ -183,6 +200,7 @@ class ComposerStateController:
 class RunStatusController:
     def __init__(self, window) -> None:
         self.window = window
+        self._started_request: dict | None = None
 
     def update_realtime_elapsed(self) -> None:
         if (
@@ -208,6 +226,7 @@ class RunStatusController:
         self.window.transcript.notify_content_changed()
 
     def on_run_started(self, payload: dict) -> None:
+        self._started_request = payload
         self.window._clear_user_choice_request()
         self.window._clear_approval_request()
         if self.window.current_turn is not None:
@@ -261,7 +280,7 @@ class RunStatusController:
             pass
 
         self.set_status_visual(label, busy=node != "approval")
-        if node == "summarize":
+        if node == "summarize" or phase == "retrying":
             status_bar = self.window.statusBar()
             if status_bar is not None:
                 status_bar.clearMessage()
@@ -278,6 +297,7 @@ class RunStatusController:
             self.window.transcript.notify_content_changed()
 
     def on_run_finished(self, payload: dict) -> None:
+        self._started_request = None
         self.window._realtime_timer.stop()
         if self.window.current_turn is not None:
             self.window.current_turn.complete(
@@ -289,6 +309,7 @@ class RunStatusController:
         self.set_status_visual("Ready", success=True)
 
     def on_run_failed(self, payload: dict) -> None:
+        request, self._started_request = self._started_request, None
         self.window._realtime_timer.stop()
         message = str(payload.get("message", "Run failed") or "Run failed").strip()
         turn = self.window.current_turn
@@ -300,7 +321,15 @@ class RunStatusController:
             self.set_status_visual("Ready", success=True)
             self.show_transient_status_message("Stopped")
             return
-        if turn is not None and not turn.finished:
+        if (
+            payload.get("retry_in_composer") and request is not None and request.get("turn_id")
+            and request["turn_id"] == payload.get("turn_id")
+            and turn is not None and not turn.finished and not (turn.assistant_segments or turn.tool_cards)
+        ):
+            self.window.current_turn = None
+            self.window.transcript.remove_turn(turn)
+            self.window._composer_state.restore_failed_request({**request, "message": message})
+        elif turn is not None and not turn.finished:
             turn.complete(outcome="failed", duration=payload.get("duration"), message=message)
             self.window.transcript.notify_content_changed()
         else:
@@ -308,6 +337,7 @@ class RunStatusController:
         self.set_status_visual("Run failed", error=True)
 
     def on_chat_reset(self) -> None:
+        self._started_request = None
         self.window._realtime_timer.stop()
         self.window.composer.reset_history_navigation()
         self.window.current_turn = None

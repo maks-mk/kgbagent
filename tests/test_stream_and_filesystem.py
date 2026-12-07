@@ -347,14 +347,15 @@ class StreamAndFilesystemTests(unittest.TestCase):
                 "error_kind": "rate_limit",
                 "from_index": 0,
                 "to_index": 1,
+                "retry_number": 1,
+                "max_attempts": 2,
             }
         )
 
-        notices = [event.payload for event in events if event.type == "summary_notice"]
-        self.assertEqual(len(notices), 1)
-        self.assertEqual(notices[0]["kind"], "api_key_rotated")
-        self.assertEqual(notices[0]["level"], "warning")
-        self.assertIn("rate_limit", notices[0]["message"])
+        self.assertFalse(any(event.type == "summary_notice" for event in events))
+        status = [event.payload for event in events if event.type == "status_changed"][-1]
+        self.assertEqual(status["label"], "Retrying with next API key... 1/2")
+        self.assertEqual(status["phase"], "retrying")
 
         boundaries = [event for event in events if event.type == "assistant_boundary"]
         self.assertEqual(len(boundaries), 1)
@@ -370,6 +371,8 @@ class StreamAndFilesystemTests(unittest.TestCase):
             processor.full_text,
             "Частичный ответ упавшего ключа. Полный ответ нового ключа.",
         )
+        status = [event.payload for event in events if event.type == "status_changed"][-1]
+        self.assertEqual(status["label"], "Working...")
 
     def test_stream_processor_ignores_malformed_api_key_rotation_payload(self):
         events = []
@@ -379,11 +382,10 @@ class StreamAndFilesystemTests(unittest.TestCase):
             (AIMessage(content="Частичный ответ."), {"langgraph_node": "agent"})
         )
 
+        events.clear()
         processor._handle_custom({"type": "api_key_rotated"})
 
-        notices = [event.payload for event in events if event.type == "summary_notice"]
-        self.assertEqual(len(notices), 1)
-        self.assertEqual(notices[0]["kind"], "api_key_rotated")
+        self.assertEqual([event.type for event in events], ["assistant_boundary"])
         self.assertEqual(processor.full_text, "")
         self.assertEqual(processor._previous_assistant_section_text, "")
 

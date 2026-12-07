@@ -1,10 +1,29 @@
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from langchain_core.messages import ToolMessage
 
 from core.tool_args import canonicalize_tool_args
+
+
+def extract_read_images(content: Any) -> list[dict[str, Any]]:
+    """Get UI metadata from local image blocks returned by read_images."""
+    images = []
+    for block in content if isinstance(content, list) else ():
+        if not isinstance(block, dict) or block.get("type") != "image":
+            continue
+        path = block.get("path")
+        if not isinstance(path, str) or not Path(path).is_absolute():
+            continue
+        image = {"path": path, "file_name": str(block.get("file_name") or Path(path).name)}
+        for key in ("width", "height", "size_bytes"):
+            value = block.get(key)
+            if isinstance(value, int) and value > 0:
+                image[key] = value
+        images.append(image)
+    return images
 
 
 def extract_tool_args(message: ToolMessage) -> dict[str, Any]:

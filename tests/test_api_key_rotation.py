@@ -449,6 +449,8 @@ class ApiKeyRotationTests(unittest.TestCase):
         self.assertEqual(event["error_kind"], "rate_limit")
         self.assertEqual(event["from_index"], 0)
         self.assertEqual(event["to_index"], 1)
+        self.assertEqual(event["retry_number"], 1)
+        self.assertEqual(event["max_attempts"], 2)
 
     def test_rotating_model_skips_rotation_event_for_single_key_pool(self):
         profile_path = self._tmpdir / "config.json"

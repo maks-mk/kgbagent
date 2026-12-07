@@ -2545,6 +2545,7 @@ class RuntimeRefactorTests(unittest.IsolatedAsyncioTestCase):
                 with (
                     mock.patch("core.nodes.llm.asyncio.sleep", new=mock.AsyncMock()),
                     mock.patch.object(nodes, "_log_run_event") as log_event,
+                    mock.patch("core.nodes.llm.get_stream_writer") as writer_factory,
                 ):
                     response = await nodes._invoke_llm_with_retry(
                         llm, [HumanMessage(content="Answer")], state=self._initial_state(), node_name="agent"
@@ -2553,6 +2554,9 @@ class RuntimeRefactorTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIs(response, accepted)
                 self.assertEqual(len(llm.invocations), 2)
                 self.assertEqual(llm.invocations[0], llm.invocations[1])
+                writer_factory.return_value.assert_called_once_with({
+                    "type": "provider_retry", "node": "agent", "retry_number": 1, "max_attempts": 1,
+                })
                 empty_events = [c.kwargs for c in log_event.call_args_list if c.args[1] == "llm_invoke_empty_response"]
                 self.assertEqual(len(empty_events), 1)
                 self.assertEqual(empty_events[0]["stop_reason"], "end_turn")
@@ -2676,8 +2680,12 @@ class RuntimeRefactorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(str(response.content), "ok")
         self.assertEqual([call.args[0] for call in sleep_mock.await_args_list], [2, 4, 8])
         emitted = [call.args[0] for call in writer.call_args_list]
+        events = []
+        processor = StreamProcessor(events.append)
+        for event in emitted:
+            processor._handle_custom(event)
         self.assertEqual(
-            [event["label"] for event in emitted if event.get("type") == "status_changed"],
+            [event.payload["label"] for event in events if event.type == "status_changed"],
             ["Retrying provider request... 1/3", "Retrying provider request... 2/3", "Retrying provider request... 3/3"],
         )
         # Each transient retry also signals the UI to finalize the aborted
@@ -6031,12 +6039,11 @@ class RuntimeRefactorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(repair_mock.await_count, 2)
         worker.store.save_active_session.assert_called_once()
         emit_session_mock.assert_awaited_once()
-        self.assertTrue(
-            any(
-                event.type == "summary_notice" and event.payload.get("kind") == "stream_repair_auto_continue"
-                for event in events
-            )
+        self.assertEqual(
+            [event.payload["label"] for event in events if event.type == "status_changed"],
+            ["Resuming provider stream... 1/2"],
         )
+        self.assertFalse(any(event.type == "summary_notice" for event in events))
         self.assertFalse(worker._is_busy)
 
     async def test_run_graph_payload_auto_continues_after_successful_stream_repair(self):
@@ -6099,12 +6106,11 @@ class RuntimeRefactorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(repair_mock.await_count, 2)
         worker.store.save_active_session.assert_called_once()
         emit_session_mock.assert_awaited_once()
-        self.assertTrue(
-            any(
-                event.type == "summary_notice" and event.payload.get("kind") == "stream_repair_auto_continue"
-                for event in events
-            )
+        self.assertEqual(
+            [event.payload["label"] for event in events if event.type == "status_changed"],
+            ["Resuming provider stream... 1/2"],
         )
+        self.assertFalse(any(event.type == "summary_notice" for event in events))
         self.assertFalse(worker._is_busy)
 
     async def test_run_graph_payload_success_refreshes_metadata_without_reloading_transcript(self):
@@ -6231,7 +6237,7 @@ class RuntimeRefactorTests(unittest.IsolatedAsyncioTestCase):
                     raise event
                 yield event
 
-        worker.agent_app = SimpleNamespace(astream=stream)
+        worker.agent_app = SimpleNamespace(astream=stream, aget_state=mock.AsyncMock(return_value=None))
         worker._repair_current_session_if_needed = mock.AsyncMock(
             side_effect=repairs, return_value=[]
         )
@@ -6317,9 +6323,66 @@ class RuntimeRefactorTests(unittest.IsolatedAsyncioTestCase):
                 saved = worker.current_session.turn_results[turn_id]
                 self.assertEqual(saved["outcome"], "completed")
                 self.assertTrue(saved["has_final_answer"])
-                self.assertEqual(len(saved["retry_notices"]), 1)
+                self.assertNotIn("retry_notices", saved)
                 self.assertIn("↓ 42000", worker.current_session.last_run_stats)
                 self.assertIn("↑ 200", worker.current_session.last_run_stats)
+
+    async def test_early_failures_restore_only_the_latest_draft_and_stay_out_of_model_context(self):
+        worker, _, events = self._make_token_usage_worker([])
+        llm = ProviderSafeFakeLLM([
+            AIMessage(content="Earlier answer."),
+            ApiKeyRotationExhaustedError("Insufficient balance", error_kind="billing"),
+            ApiKeyRotationExhaustedError("Insufficient balance again", error_kind="billing"),
+        ])
+        nodes = AgentNodes(config=worker.config, llm=llm, tools=[], llm_with_tools=llm)
+        checkpointer = MemorySaver()
+        worker.agent_app = create_agent_workflow(nodes, worker.config, tools_enabled=False).compile(checkpointer=checkpointer)
+        worker._repair_current_session_if_needed = worker._coordinator.repair_current_session_if_needed
+
+        requests = ["Earlier request", "First failed request", "Second failed request", "New request"]
+        graph_config = {"configurable": {"thread_id": worker.current_session.thread_id}}
+        for request in requests[:-1]:
+            await worker._start_run_async(request)
+        checkpoint = await worker.agent_app.aget_state(graph_config)
+        transcript = build_transcript_payload(checkpoint.values, turn_results=worker.current_session.turn_results, pending=True)
+        self.assertEqual([turn["user_text"] for turn in transcript["turns"]], ["Earlier request"])
+        self.assertEqual(transcript["retry_draft"]["text"], "Second failed request")
+        self.assertIn("Insufficient balance again", transcript["retry_draft"]["message"])
+        next_llm = ProviderSafeFakeLLM([AIMessage(content="New answer.")])
+        next_nodes = AgentNodes(config=worker.config, llm=next_llm, tools=[], llm_with_tools=next_llm)
+        worker.agent_app = create_agent_workflow(next_nodes, worker.config, tools_enabled=False).compile(checkpointer=checkpointer)
+        await worker._start_run_async(requests[-1])
+
+        self.assertEqual(
+            [
+                [message.content for message in context if isinstance(message, HumanMessage)]
+                for context in [*llm.invocations, *next_llm.invocations]
+            ],
+            [["Earlier request"], *[["Earlier request", request] for request in requests[1:]]],
+        )
+        self.assertEqual(
+            [event.type for event in events if event.type in {"run_failed", "run_finished"}],
+            ["run_finished", "run_failed", "run_failed", "run_finished"],
+        )
+        failed = [event.payload for event in events if event.type == "run_failed"]
+        self.assertTrue(all(payload["retry_in_composer"] and payload["turn_id"] for payload in failed))
+        checkpoint = await worker.agent_app.aget_state(graph_config)
+        self.assertEqual(
+            [message.content for message in checkpoint.values["messages"] if isinstance(message, HumanMessage)],
+            ["Earlier request", "New request"],
+        )
+        transcript = build_transcript_payload(checkpoint.values, turn_results=worker.current_session.turn_results)
+        self.assertEqual([turn["user_text"] for turn in transcript["turns"]], ["Earlier request", "New request"])
+        self.assertNotIn("retry_draft", transcript)
+
+    async def test_failure_after_streamed_text_is_not_a_retry_draft(self):
+        worker, _, events = self._make_token_usage_worker([
+            self._token_usage_events("partial", 100, 20) + [ValueError("Provider disconnected")],
+        ])
+        await worker._start_run_async("Inspect")
+        failure = next(event.payload for event in events if event.type == "run_failed")
+        self.assertNotIn("retry_in_composer", failure)
+        self.assertNotIn("retry_in_composer", worker.current_session.turn_results[failure["turn_id"]])
 
     async def test_worker_clears_usage_if_cancelled_during_stream_repair(self):
         worker, _, _ = self._make_token_usage_worker([

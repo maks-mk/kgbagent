@@ -21,7 +21,6 @@ from core.std_streams import ensure_standard_streams
 from core.text_utils import format_compact_tokens, prepare_markdown_for_render
 from ui.main_window_state import ComposerStateController, RunStatusController, StreamEventRouter
 from ui.runtime import AgentRuntimeController
-from ui.streaming import RETRY_NOTICE_KINDS
 from ui.theme import ACCENT, SURFACE_BG, TEXT_MUTED, build_stylesheet
 from ui.widgets.window_chrome import MainWindowTitleBar, install_dialog_chrome
 from ui.widgets import ModelSettingsDialog, _fa_icon
@@ -525,9 +524,6 @@ class MainWindow(QMainWindow):
                 self.transcript.add_global_notice(message, level=level)
             return
         if message:
-            if kind in RETRY_NOTICE_KINDS and self.current_turn is not None:
-                self.current_turn.add_notice(message, level=level)
-                self.transcript.notify_content_changed()
             timeout_ms = 6000 if kind == "checkpoint_compact" else 1800
             self._show_transient_status_message(message, timeout_ms=timeout_ms)
 
@@ -995,11 +991,14 @@ class MainWindow(QMainWindow):
             self.help_text.setMarkdown(payload.get("help_markdown", ""))
         self.sidebar.set_sessions(payload.get("sessions", []), self.active_session_id)
         if restore_transcript:
-            self.transcript.load_transcript(payload.get("transcript"))
+            transcript = payload.get("transcript") or {}
+            self.transcript.load_transcript(transcript)
             latest_turn = self.transcript.last_turn()
             self.current_turn = latest_turn if latest_turn is not None and not latest_turn.finished else None
             self._clear_user_choice_request()
             self._clear_approval_request()
+            if retry_draft := transcript.get("retry_draft"):
+                self._composer_state.restore_failed_request(retry_draft)
         pending_user_choice = payload.get("pending_user_choice") if isinstance(payload, dict) else None
         if isinstance(pending_user_choice, dict):
             self._handle_user_choice_request(pending_user_choice)

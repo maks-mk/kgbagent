@@ -464,6 +464,8 @@ class RotatingChatModel:
                         error_kind=error_kind,
                         from_index=current_index,
                         to_index=next_index,
+                        retry_number=offset + 1,
+                        max_attempts=total - 1,
                     )
 
         # Full circle completed — no key succeeded.
@@ -523,6 +525,8 @@ class RotatingChatModel:
         error_kind: str,
         from_index: int,
         to_index: int,
+        retry_number: int,
+        max_attempts: int,
     ) -> None:
         """Notify the live stream that the assistant section restarts on a new key.
 
@@ -542,6 +546,8 @@ class RotatingChatModel:
                 "error_kind": str(error_kind or ""),
                 "from_index": int(from_index),
                 "to_index": int(to_index),
+                "retry_number": retry_number,
+                "max_attempts": max_attempts,
             }
         )
 

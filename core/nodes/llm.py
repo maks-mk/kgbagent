@@ -179,7 +179,7 @@ class LLMMixin:
                         request_error_id=error_details["request_error_id"],
                         error=error_details["message"],
                     )
-                    self._emit_provider_retry_status(node_name, transient_retry_count)
+                    self._emit_provider_retry_status(node_name, transient_retry_count, len(_TRANSIENT_RETRY_DELAYS))
                     await asyncio.sleep(backoff_delay)
                     continue
 
@@ -238,13 +238,14 @@ class LLMMixin:
                     fatal=False,
                     error=str(e),
                 )
+                self._emit_provider_retry_status(node_name, configured_retry_count, configured_max_attempts - 1)
                 await asyncio.sleep(backoff_delay)
 
     @staticmethod
-    def _emit_provider_retry_status(node_name: str, retry_number: int) -> None:
+    def _emit_provider_retry_status(node_name: str, retry_number: int, max_attempts: int) -> None:
         try:
             writer = get_stream_writer()
-            # A transient failure aborts the current attempt after partial
+            # A provider failure can abort the current attempt after partial
             # content — including tool_use deltas that already rendered a
             # "preparing" tool card — has streamed. The retry regenerates the
             # whole turn from scratch with fresh tool-call ids, so signal the UI
@@ -255,14 +256,7 @@ class LLMMixin:
                     "type": "provider_retry",
                     "node": node_name or "agent",
                     "retry_number": retry_number,
-                    "max_attempts": len(_TRANSIENT_RETRY_DELAYS),
-                }
-            )
-            writer(
-                {
-                    "type": "status_changed",
-                    "label": f"Retrying provider request... {retry_number}/{len(_TRANSIENT_RETRY_DELAYS)}",
-                    "node": node_name or "agent",
+                    "max_attempts": max_attempts,
                 }
             )
         except RuntimeError:

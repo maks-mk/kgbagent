@@ -206,6 +206,7 @@ class WorkspaceBuilder:
 
         composer_notice_label = QLabel("")
         composer_notice_label.setObjectName("ComposerNoticeLabel")
+        composer_notice_label.setTextFormat(Qt.PlainText)
         composer_notice_label.setWordWrap(True)
         composer_notice_label.setVisible(False)
         pill_layout.addWidget(composer_notice_label)
@@ -264,6 +265,7 @@ class WorkspaceBuilder:
         model_chip.setAccessibleDescription("Select the active model profile")
         model_chip_menu = QMenu(model_chip)
         model_chip_menu.setObjectName("ComposerPopupMenu")
+        model_chip_menu.setProperty("hasSubmenus", True)
         model_chip.setMenu(model_chip_menu)
         model_chip_group = QActionGroup(model_chip_menu)
         model_chip_group.setExclusive(True)

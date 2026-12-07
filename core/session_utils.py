@@ -1,10 +1,12 @@
 import logging
 from typing import Any, Callable
 
-from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
+from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, HumanMessage, RemoveMessage, ToolMessage
 
+from core.message_utils import is_internal_retry_message, is_user_turn_message, iter_message_tool_calls
+from core.multimodal import human_message_has_image_content
+from core.state import transcript_message_delta
 from core.tool_args import canonicalize_tool_args
-from core.message_utils import iter_message_tool_calls
 
 logger = logging.getLogger("agent")
 HANDOFF_MARKERS_SKIP_REPAIR = frozenset({"loop_budget_handoff"})
@@ -12,6 +14,36 @@ INCOMPLETE_TOOL_CALL_REPAIR_MESSAGE = (
     "ERROR[NETWORK]: The provider or aggregator stream ended before this tool returned a result. "
     "This is usually a transient upstream disconnect, not a user stop. Please retry or continue."
 )
+
+
+def prepare_new_turn_messages(state_values: dict[str, Any], user_message: HumanMessage) -> dict[str, list[BaseMessage]]:
+    """Drop unanswered requests from model context when the user sends a new one."""
+    history = state_values.get("messages") or []
+    unanswered: list[RemoveMessage] = []
+    pending_user_id = None
+    for message in history:
+        if is_user_turn_message(message) or (
+            isinstance(message, HumanMessage)
+            and human_message_has_image_content(message.content)
+            and not is_internal_retry_message(message)
+        ):
+            if pending_user_id:
+                unanswered.append(RemoveMessage(id=pending_user_id))
+            pending_user_id = message.id
+        elif isinstance(message, (AIMessage, ToolMessage)):
+            pending_user_id = None
+    if pending_user_id:
+        unanswered.append(RemoveMessage(id=pending_user_id))
+
+    # Older checkpoints may still use the model context as the UI history.
+    transcript_seed = []
+    transcript = state_values.get("transcript_messages") or []
+    if unanswered and not any(isinstance(message, HumanMessage) for message in transcript):
+        transcript_seed = transcript_message_delta(history)
+    return {
+        "messages": [*unanswered, user_message],
+        "transcript_messages": [*transcript_seed, user_message],
+    }
 
 
 async def repair_session_if_needed(

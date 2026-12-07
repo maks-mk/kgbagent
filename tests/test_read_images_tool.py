@@ -213,6 +213,109 @@ class ReadImagesContentBlockTests(unittest.TestCase):
             "file_name": name,
         }
 
+    def test_image_gallery_is_shared_by_live_and_restored_tool_groups(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QApplication, QScrollArea
+
+        from ui.runtime_payloads import build_transcript_payload
+        from ui.streaming import StreamProcessor
+        from ui.widgets.image_preview import ImagePreviewDialog
+        from ui.widgets.tool_group import ToolGroupWidget
+        from ui.widgets.transcript import ChatTranscriptWidget
+
+        app = QApplication.instance() or QApplication([])
+        paths = [
+            _write_png(self.tmp / f"shot-{index}.png", width=360 if index else 120, height=180)
+            for index in range(6)
+        ]
+        results = []
+        for batch in (paths[:3], paths[3:]):
+            results.append(ToolMessage(
+                name="read_images", tool_call_id=batch[0].stem,
+                content=[{"type": "image", "path": str(path), "file_name": path.name} for path in batch],
+                additional_kwargs={"tool_args": {"paths": [str(path) for path in batch]}},
+            ))
+        results.append(ToolMessage(name="read_file", tool_call_id="read-file", content="File text"))
+        events = []
+        processor = StreamProcessor(events.append)
+        for result in results:
+            processor._handle_tool_result(result)
+
+        transcript = ChatTranscriptWidget()
+        transcript.resize(360, 480)
+        transcript.show()
+        self.addCleanup(transcript.deleteLater)
+        self.addCleanup(transcript.close)
+        turn = transcript.start_turn("Read the screenshots")
+        for event in events:
+            if event.type == "tool_finished":
+                turn.finish_tool(event.payload)
+        turn.add_assistant_message("Done")
+        turn.complete()
+        history = build_transcript_payload({
+            "messages": [HumanMessage(content="Read the screenshots"), *results, AIMessage(content="Done")],
+        })
+
+        for restored in (False, True):
+            if restored:
+                transcript.load_transcript(history)
+                turn = transcript.last_turn()
+            turn.work_section.set_expanded(True)
+            QTest.qWait(220)
+            groups = turn.findChildren(ToolGroupWidget)
+            self.assertEqual(len(groups), 2)
+            image_group, = [group for group in groups if group.image_gallery is not None]
+            self.assertEqual(image_group.header_btn.text(), "Read 6 images")
+            self.assertFalse(image_group.container.isHidden())
+            self.assertTrue(turn.tool_cards[paths[0].stem].isHidden())
+            gallery = image_group.image_gallery
+            chips = gallery._chips
+            self.assertEqual(len(chips), len(paths))
+            self.assertLess(chips[0].width(), chips[1].width())
+            scroll = gallery.findChild(QScrollArea)
+            self.assertGreater(scroll.horizontalScrollBar().maximum(), 0)
+            self.assertLessEqual(transcript.column.width(), transcript.scroll.viewport().width())
+
+        QTest.mouseClick(chips[0].thumb, Qt.LeftButton)
+        app.processEvents()
+        viewer = transcript.findChild(ImagePreviewDialog)
+        self.assertIsNotNone(viewer)
+        self.assertTrue(viewer.isVisible())
+        self.assertEqual(viewer.position_label.text(), "1 / 6")
+        self.assertIn("120 × 180", viewer.file_label.full_text())
+        viewer.next_button.click()
+        self.assertEqual(viewer.position_label.text(), "2 / 6")
+        viewer.actual_size_button.click()
+        self.assertEqual(viewer.canvas.pixmap().size().toTuple(), (360, 180))
+        paths[2].unlink()
+        viewer.next_button.click()
+        self.assertIn("Image unavailable", viewer.canvas.text())
+        self.assertFalse(viewer.actual_size_button.isEnabled())
+        QTest.keyClick(viewer, Qt.Key_Escape)
+        QTest.qWait(20)
+        self.assertIsNone(transcript.findChild(ImagePreviewDialog))
+
+    def test_image_gallery_only_uses_local_read_images_results(self):
+        from ui.runtime_payloads import build_transcript_payload
+        from ui.streaming import StreamProcessor
+
+        result = ToolMessage(
+            name="read_images", tool_call_id="read",
+            content=[self._image_block(), {"type": "image", "path": "https://example.com/image.png"}],
+        )
+        for sources, expected_count in (({}, 1), ({"read_images": "mcp"}, 0)):
+            with self.subTest(sources=sources):
+                events = []
+                StreamProcessor(events.append, tool_sources=sources)._handle_tool_result(result)
+                live = next(event.payload for event in events if event.type == "tool_finished")
+                history = build_transcript_payload(
+                    {"messages": [HumanMessage(content="Read images"), result]}, tool_sources=sources,
+                )
+                restored = history["turns"][0]["blocks"][0]["payload"]
+                self.assertEqual(len(live.get("images", [])), expected_count)
+                self.assertEqual(live.get("images"), restored.get("images"))
+
     def test_provider_support_gate(self):
         self.assertFalse(provider_supports_tool_result_images("openai", "chat"))
         self.assertTrue(provider_supports_tool_result_images("openai", "responses"))

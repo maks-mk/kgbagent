@@ -2198,6 +2198,35 @@ class GuiUxTests(unittest.TestCase):
         self.assertFalse(user_widget.attachments_strip.isHidden())
         self.assertEqual(len(user_widget.attachments_strip._chips), 1)
 
+    def test_composer_image_thumbnail_opens_preview_and_remove_stays_separate(self):
+        from ui.widgets.image_preview import ImagePreviewDialog
+
+        self._show_ready_window()
+        mime = QMimeData()
+        image = QImage(140, 100, QImage.Format_ARGB32)
+        image.fill(0xFF44AA66)
+        mime.setImageData(image)
+        self.window.composer.insertFromMimeData(mime)
+        chip = self.window.composer_attachments_strip._chips[0]
+        self._process_events()
+
+        QTest.mouseClick(chip.thumb, Qt.LeftButton)
+        self._process_events()
+        viewer = self.window.findChild(ImagePreviewDialog)
+        self.assertIsNotNone(viewer)
+        self.assertTrue(viewer.isVisible())
+        self.assertIn("140 × 100", viewer.file_label.full_text())
+        self.assertTrue(viewer.position_label.isHidden())
+        self.assertEqual(len(self.window.draft_image_attachments), 1)
+        QTest.keyClick(viewer, Qt.Key_Escape)
+        self._wait_for_gui(20)
+        self.assertIsNone(self.window.findChild(ImagePreviewDialog))
+
+        QTest.mouseClick(chip.remove_button, Qt.LeftButton)
+        self._process_events()
+        self.assertEqual(self.window.draft_image_attachments, [])
+        self.assertIsNone(self.window.findChild(ImagePreviewDialog))
+
     def test_no_img_badge_is_visible_and_image_paste_shows_notice(self):
         payload = self._snapshot_payload()
         payload["model_capabilities"] = {"image_input_supported": False}
@@ -2696,14 +2725,16 @@ class GuiUxTests(unittest.TestCase):
         self.window._handle_initialized(self._snapshot_payload())
         self.window._handle_busy_changed(True)
         self.window._handle_event(StreamEvent("run_started", {"text": "продолжай"}))
-        self.window._handle_event(
-            StreamEvent(
-                "status_changed",
-                {"label": "Retrying provider request... 3/3", "node": "agent", "elapsed": 123.0},
-            )
-        )
         stopped_turn = self.window.current_turn
-        self.assertIsNotNone(stopped_turn.status_widget)
+        processor = StreamProcessor(self.window._handle_event, base_elapsed_seconds=123.0)
+        for retry_number in (1, 2, 3):
+            processor._handle_custom({
+                "type": "provider_retry", "node": "agent", "retry_number": retry_number, "max_attempts": 3,
+            })
+            label = f"Retrying provider request... {retry_number}/3"
+            self.assertEqual(stopped_turn.status_widget.label.text(), label)
+            self.assertEqual(self.window.status_line_label.text(), label)
+        self.assertEqual(stopped_turn.findChildren(NoticeWidget), [])
         run_start_time = self.window._run_start_time or 0.0
 
         # Stop pressed: the worker cancels the run and reports itself idle.
@@ -4087,6 +4118,52 @@ class GuiUxTests(unittest.TestCase):
                 pixmap = turn.grab()
                 self.assertEqual(pixmap.toImage().pixelColor(gap * pixmap.devicePixelRatio()).name(), SURFACE_DIALOG)
 
+    def test_early_errors_restore_the_composer_without_adding_to_the_transcript(self):
+        self._show_ready_window()
+        window = self.window
+        emit = window._handle_event
+        window.composer.setPlainText("Inspect the build")
+        window._composer_state.append_draft_image_attachments([{"id": "capture", "path": "capture.png"}])
+
+        for index in (1, 2):
+            window._submit_request()
+            request = self.controller.start_calls[-1]
+            self.assertEqual(window.composer.toPlainText(), "")
+            self.assertEqual(window.draft_image_attachments, [])
+            self.controller.busy_changed.emit(True)
+            emit(StreamEvent("run_started", {**request, "turn_id": str(index)}))
+            emit(StreamEvent("run_failed", {
+                "message": f"Insufficient balance ({index})", "retry_in_composer": True, "turn_id": str(index),
+            }))
+            self.controller.busy_changed.emit(False)
+            self.assertIsNone(window.transcript.last_turn())
+            self.assertIsNone(window.current_turn)
+            self.assertEqual(window.composer.toPlainText(), "Inspect the build")
+            self.assertEqual(window.draft_image_attachments, request["attachments"])
+            self.assertTrue(window.send_button.isEnabled())
+            self.assertEqual(window.composer_notice_label.text(), f"Insufficient balance ({index})")
+
+        self.assertEqual(len(self.controller.start_calls), 2)
+
+    def test_reopened_retry_draft_does_not_overwrite_existing_input(self):
+        self._show_ready_window()
+        window = self.window
+        payload = self._snapshot_payload()
+        payload["transcript"] = {
+            "turns": [],
+            "retry_draft": {"turn_id": "failed-1", "text": "Failed prompt", "message": "Provider disconnected"},
+        }
+        window.composer.setPlainText("Current draft")
+        window._handle_session_changed(payload)
+        self.assertEqual(window.composer.toPlainText(), "Current draft")
+        self.assertEqual(window.composer_notice_label.text(), "Provider disconnected")
+        window.composer.clear()
+        window._handle_session_changed(payload)
+        self.assertEqual(window.composer.toPlainText(), "")
+        payload["transcript"]["retry_draft"]["turn_id"] = "failed-2"
+        window._handle_session_changed(payload)
+        self.assertEqual(window.composer.toPlainText(), "Failed prompt")
+
     def test_terminal_error_remains_visible_when_partial_work_is_folded(self):
         self._show_ready_window()
         emit = self.window._handle_event
@@ -4103,6 +4180,23 @@ class GuiUxTests(unittest.TestCase):
         self._process_events()
         self.assertFalse(turn.assistant_segments[0].isVisible())
         self.assertTrue(diagnostic.isVisible())
+
+    def test_reopened_failed_turn_shows_only_the_terminal_error(self):
+        payload = self._snapshot_payload()
+        payload["transcript"] = {"turns": [{
+            "user_text": "Inspect",
+            "blocks": [{"type": "assistant", "markdown": "Partial answer"}],
+            "result": {
+                "outcome": "failed",
+                "message": "Provider disconnected",
+                "retry_notices": ["The provider request was interrupted and is being retried."],
+            },
+        }]}
+        self.window._handle_initialized(payload)
+        turn = self.window.transcript.last_turn()
+        diagnostic, = turn.findChildren(NoticeWidget)
+        self.assertEqual(diagnostic.text_label.text(), "Provider disconnected")
+        self.assertFalse(turn.has_status())
 
     def test_force_stop_finishes_live_tools_and_keeps_restart_reason_visible(self):
         self._show_ready_window()
@@ -4793,9 +4887,14 @@ class GuiUxTests(unittest.TestCase):
         payload["model_profiles"]["active_profile"] = "gemini-1-5-flash"
         self.window._handle_initialized(payload)
 
-        provider_actions = self.window.model_chip_menu.actions()
+        selector_menu = self.window.model_chip_menu
+        selector_menu.resize(selector_menu.sizeHint())
+        provider_actions = selector_menu.actions()
         self.assertEqual([action.text() for action in provider_actions], ["OpenAI", "Google Gemini"])
         for action in provider_actions:
+            label_width = selector_menu.fontMetrics().horizontalAdvance(action.text())
+            # The left inset and submenu arrow both need space beyond the label.
+            self.assertGreaterEqual(selector_menu.actionGeometry(action).width() - label_width, 42)
             menu = action.menu()
             self.assertIsNotNone(menu)
             self.assertEqual(menu.objectName(), "ComposerPopupMenu")
