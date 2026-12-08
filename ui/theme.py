@@ -311,12 +311,6 @@ def build_stylesheet() -> str:
         font-weight: 600;
     }}
 
-    QWidget#MainWindowTitleBar > QLabel#DialogWindowTitle {{
-        background: {blend_hex(SURFACE_ALT, BORDER, 0.3)};
-        border-radius: {SOFT_RADIUS_SM}px;
-        padding: 1px 26px;
-    }}
-
     QFrame#SidebarCard,
     QFrame#StatusCard,
     QFrame#NoticeCard {{
@@ -1566,7 +1560,7 @@ def build_stylesheet() -> str:
     QLabel#ToolActionLabel {{
         background: transparent;
         color: {TEXT_SUMMARY};
-        font-size: 10.15pt;
+        font-size: 11.15pt;
         font-weight: 500;
         padding: 1px 0px;
     }}
@@ -2205,7 +2199,7 @@ def build_stylesheet() -> str:
         border-radius: {SOFT_RADIUS_SM}px;
         padding: 2px 2px 2px 0px;
         color: {TEXT_SUMMARY};
-        font-size: 10pt;
+        font-size: 11pt;
         font-weight: 500;
         text-align: left;
     }}

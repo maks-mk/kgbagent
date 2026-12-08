@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from html import escape
+
 from PySide6.QtCore import QEvent, QObject, QPoint, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPaintEvent
 from PySide6.QtWidgets import (
@@ -39,10 +41,11 @@ class _DialogTitleBar(QWidget):
         self._drag_offset: QPoint | None = None
         layout = QHBoxLayout(self)
         layout.setContentsMargins(10, 6, 6, 6)
-        self._title = QLabel(dialog.windowTitle())
+        self._title = QLabel()
         self._title.setObjectName("DialogWindowTitle")
         self._title.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        dialog.windowTitleChanged.connect(self._title.setText)
+        self._update_title_label(dialog.windowTitle())
+        dialog.windowTitleChanged.connect(self._update_title_label)
         layout.addWidget(self._title, 1)
         self._close_button = QToolButton()
         self._close_button.setObjectName("SidebarGhostButton")
@@ -51,6 +54,9 @@ class _DialogTitleBar(QWidget):
         self._close_button.setToolTip("Close")
         self._close_button.clicked.connect(dialog.close)
         layout.addWidget(self._close_button)
+
+    def _update_title_label(self, title: str) -> None:
+        self._title.setText(title)
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
@@ -120,6 +126,20 @@ class MainWindowTitleBar(_DialogTitleBar):
 
         window.installEventFilter(self)
         self._sync_window_state()
+
+    def _update_title_label(self, title: str) -> None:
+        self._title.setAccessibleName(title)
+        name, _, version = title.rpartition(" ")
+        if not name or not version.startswith("v") or not version[1:2].isdigit():
+            self._title.setTextFormat(Qt.TextFormat.PlainText)
+            super()._update_title_label(title)
+            return
+
+        self._title.setTextFormat(Qt.TextFormat.RichText)
+        self._title.setText(
+            f"{escape(name)}&nbsp;&nbsp;"
+            f'<span style="color:{TEXT_SECONDARY};font-size:9pt;font-weight:400">{escape(version)}</span>'
+        )
 
     def paintEvent(self, event: QPaintEvent) -> None:
         # Keep the caption strip identical to the chat canvas; the QSS rule for

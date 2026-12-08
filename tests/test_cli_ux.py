@@ -24,7 +24,7 @@ from core.tool_policy import ToolMetadata
 from ui.runtime import build_runtime_snapshot, summarize_approval_request
 from ui.runtime_worker import AgentRunWorker, AgentRuntimeController
 from ui.streaming import StreamEvent, StreamProcessor
-from ui.theme import BORDER, ERROR_RED, FILENAME_BLUE, SUCCESS_GREEN, SURFACE_BG, SURFACE_CARD, SURFACE_DIALOG, TEXT_ERROR, TEXT_MUTED, TEXT_PRIMARY, TEXT_WARNING, build_stylesheet
+from ui.theme import ACCENT, BORDER, ERROR_RED, FILENAME_BLUE, SUCCESS_GREEN, SURFACE_BG, SURFACE_CARD, SURFACE_DIALOG, TEXT_ERROR, TEXT_MUTED, TEXT_PRIMARY, TEXT_WARNING, build_stylesheet
 from ui.widgets.composer import _ComposerMentionItemWidget
 from ui.widgets.foundation import AutoTextBrowser, CodeBlockWidget, CopySafePlainTextEdit, DiffBlockWidget, TRANSCRIPT_MAX_WIDTH, _fa_icon
 from ui.widgets.messages import AssistantMessageWidget, NoticeWidget, SpinnerGlyph
@@ -468,17 +468,21 @@ class GuiUxTests(unittest.TestCase):
         self.assertEqual(ToolCardWidget._tool_icon_name("resolve_library_id", "mcp"), expected_icon)
         self.assertEqual(ToolCardWidget._tool_icon_name("query_docs", "MCP"), expected_icon)
 
-    def test_tool_icon_stays_semantic_after_completion(self):
-        with mock.patch("ui.widgets.tools._fa_icon", return_value=QIcon()) as icon_factory:
-            card = ToolCardWidget({"name": "read_file", "phase": "running"})
-            try:
-                card.finish({"name": "read_file"})
-            finally:
-                card.deleteLater()
+    def test_tool_icon_keeps_its_glyph_and_colors_the_result(self):
+        for is_error, color in ((False, SUCCESS_GREEN), (True, ERROR_RED)):
+            with (
+                self.subTest(is_error=is_error),
+                mock.patch("ui.widgets.tools._fa_icon", return_value=QIcon()) as icon_factory,
+            ):
+                card = ToolCardWidget({"name": "read_file", "phase": "running"})
+                self.addCleanup(card.deleteLater)
+                card.finish({"name": "read_file", "is_error": is_error})
 
-        requested_names = [call.args[0] for call in icon_factory.call_args_list]
-        self.assertIn("fa5s.file-alt", requested_names)
-        self.assertNotIn("fa5s.check-circle", requested_names)
+                icon_colors = [
+                    call.kwargs["color"] for call in icon_factory.call_args_list if call.args[0] == "fa5s.file-alt"
+                ]
+                self.assertEqual(icon_colors, [ACCENT, color])
+                self.assertNotIn("fa5s.check-circle", [call.args[0] for call in icon_factory.call_args_list])
 
     def test_tool_titles_change_to_past_tense_after_successful_completion(self):
         title_cases = {
@@ -1137,6 +1141,7 @@ class GuiUxTests(unittest.TestCase):
         self.assertIn("LLM API mode: responses", self.window.runtime_meta_label.toolTip())
 
     def test_main_window_header_centers_the_title_between_menu_and_buttons(self):
+        from PySide6.QtGui import QTextDocument
         from PySide6.QtWidgets import QMenuBar
 
         self._show_ready_window()
@@ -1144,7 +1149,10 @@ class GuiUxTests(unittest.TestCase):
         menu = header.findChild(QMenuBar)
         title = header.findChild(QLabel, "DialogWindowTitle")
         self.assertEqual([action.text() for action in menu.actions()], ["File", "View"])
-        self.assertEqual(title.text(), self.window.windowTitle())
+        caption = QTextDocument()
+        caption.setHtml(title.text())
+        self.assertEqual(" ".join(caption.toPlainText().split()), self.window.windowTitle())
+        self.assertEqual(title.accessibleName(), self.window.windowTitle())
 
         for width in (1300, self.window.minimumWidth()):
             with self.subTest(width=width):
@@ -1162,6 +1170,10 @@ class GuiUxTests(unittest.TestCase):
                 for widget in controls:
                     y = widget.mapTo(header, widget.rect().center()).y()
                     self.assertLessEqual(abs(y - center.y()), 2)
+
+        self.window.setWindowTitle("KGB|Agent <Preview>")
+        self.assertEqual(title.textFormat(), Qt.TextFormat.PlainText)
+        self.assertEqual(title.text(), self.window.windowTitle())
 
     def test_status_bar_restores_ready_after_a_transient_message(self):
         self._show_ready_window()
@@ -3545,6 +3557,8 @@ class GuiUxTests(unittest.TestCase):
         self.assertEqual(tool_card.tool_button.text(), "")
         self.assertEqual(tool_card.action_label.full_text(), "Read index.html")
         self.assertEqual(tool_card.action_label.toolTip(), "read_file(index.html)")
+        self.assertAlmostEqual(tool_card.action_label.font().pointSizeF(), 11.15)
+        self.assertEqual(restored_turn.tool_group.header_btn.font().pointSizeF(), 11)
         self.assertTrue(tool_card.subtitle_label.isHidden())
         self.assertTrue(tool_card.phase_badge.isHidden())
 
