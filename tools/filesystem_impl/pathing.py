@@ -67,7 +67,7 @@ def candidate_path_inputs(path_str: str) -> list[str]:
 def resolve_path(
     cwd: Path,
     virtual_mode: bool,
-    path_str: str,
+    path_str: str | Path,
     extra_read_roots: tuple[Path, ...] = (),
 ) -> Path:
     if not path_str:
@@ -76,7 +76,10 @@ def resolve_path(
         raise ValueError("Path cannot contain NUL.")
 
     resolved_candidates: list[tuple[str, Path]] = []
-    for candidate_input in candidate_path_inputs(path_str):
+    # Internal Path objects are exact filenames. Only raw tool arguments need
+    # the recovery candidates for stray quotes and trailing punctuation.
+    inputs = [str(path_str)] if isinstance(path_str, Path) else candidate_path_inputs(path_str)
+    for candidate_input in inputs:
         clean_path = candidate_input.replace("\\", "/")
         path_obj = Path(clean_path).expanduser()
 

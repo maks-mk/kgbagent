@@ -1,5 +1,6 @@
 @echo off
 setlocal
+pushd "%~dp0" || exit /b 1
 chcp 65001 > nul
 
 rem UTF-8
@@ -8,6 +9,7 @@ set "PYTHONUTF8=1"
 
 if not exist "venv\Scripts\python.exe" (
     echo [ERROR] venv not found
+    popd
     pause
     exit /b 1
 )
@@ -74,9 +76,20 @@ set "BUILD_EXIT=%ERRORLEVEL%"
 
 if %BUILD_EXIT% neq 0 (
     echo [ERROR] Build failed %BUILD_EXIT%
-) else (
-    echo [SUCCESS] Done! Your EXE is in the 'dist' folder.
+    goto :finish
 )
 
+echo [INFO] Copying bundled skills to dist\skills...
+robocopy "skills" "dist\skills" /E /XJ /R:2 /W:1 /NFL /NDL /NP
+rem Robocopy returns 0-7 for successful copies, including an up-to-date destination.
+if errorlevel 8 (
+    set "BUILD_EXIT=%ERRORLEVEL%"
+    echo [ERROR] Failed to copy bundled skills.
+) else (
+    echo [SUCCESS] Done! Your EXE and skills are in the 'dist' folder.
+)
+
+:finish
+popd
 pause
 exit /b %BUILD_EXIT%

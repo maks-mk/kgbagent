@@ -9,8 +9,7 @@ Wiring into the existing architecture:
 - ``read_skills`` is a read-only tool registered in ``tools/tool_registry.py``
   next to ``read_file``/``write_file``. It only loads full ``SKILL.md`` content;
   files a skill references (``REFERENCE.md``, ``scripts/``) are read afterwards
-  through the existing ``read_file`` tool using the folder path ``read_skills``
-  returns.
+  through ``read_file(skill=..., path=...)`` relative to the skill's folder.
 
 Config is read from ``core.config.AgentConfig`` (never raw ``os.environ`` when a
 config is wired), with an ``os.environ`` fallback for direct/tool-only use:
@@ -31,7 +30,8 @@ import logging
 import os
 import re
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
+from threading import Lock
 from typing import Any, List, Optional
 
 from langchain_core.tools import tool
@@ -48,6 +48,11 @@ logger = logging.getLogger(__name__)
 _FRONTMATTER_RE = re.compile(r"^---\s*\n(.*?)\n---\s*\n?", re.DOTALL)
 
 _DEFAULT_SKILLS_DIR = "skills"
+_REFERENCE_GUIDANCE = (
+    'For a linked local text file, call read_file(skill=<skill name>, path=<file path '
+    'relative to SKILL.md>), e.g. path="docs/guide.md". For HTTP(S) pages, use '
+    'fetch_content if available. Open references only when the task needs them.'
+)
 # Soft cap for a single description inside the prompt block. Full text always
 # stays available through read_skills; this only protects the system prompt
 # from one verbose skill.
@@ -122,24 +127,32 @@ class SkillsIndex:
     the folder or configuration changes."""
 
     def __init__(self, skills_dir: str | Path):
-        self.skills_dir = Path(skills_dir)
+        self.skills_dir = Path(skills_dir).resolve()
         self._skills: dict[str, SkillMeta] = {}
         self._scanned = False
+        self._scan_lock = Lock()
 
     def ensure_scanned(self) -> None:
-        if not self._scanned:
-            self._scan()
+        with self._scan_lock:
+            if not self._scanned:
+                self._scan()
 
     def reload(self) -> None:
-        self._skills.clear()
-        self._scanned = False
-        self._scan()
+        with self._scan_lock:
+            self._scan()
+
+    def read_manifest(self, path: Path) -> str:
+        source = path.resolve()
+        if not source.is_relative_to(self.skills_dir):
+            raise PermissionError("Skill manifest is outside the configured skills directory.")
+        return source.read_text(encoding="utf-8-sig")
 
     def _scan(self) -> None:
-        self._scanned = True
-        self._skills.clear()
+        skills: dict[str, SkillMeta] = {}
         if not self.skills_dir.exists():
             logger.info("Skills: directory %s does not exist; 0 skills loaded.", self.skills_dir)
+            self._skills = skills
+            self._scanned = True
             return
 
         loaded = 0
@@ -148,8 +161,8 @@ class SkillsIndex:
         # in alphabetical order wins (a warning is logged).
         for skill_md in sorted(self.skills_dir.glob("*/SKILL.md")):
             try:
-                text = skill_md.read_text(encoding="utf-8-sig")
-            except OSError:
+                text = self.read_manifest(skill_md)
+            except (OSError, UnicodeError):
                 skipped.append(f"{skill_md.parent.name} (unreadable)")
                 continue
             meta = _parse_frontmatter(text)
@@ -161,21 +174,23 @@ class SkillsIndex:
             if not description:
                 skipped.append(f"{skill_md.parent.name} (no description)")
                 continue
-            if name in self._skills:
+            if name in skills:
                 logger.warning(
                     "Skills: duplicate name '%s' in %s overrides %s.",
                     name,
                     skill_md.parent,
-                    self._skills[name].path.parent,
+                    skills[name].path.parent,
                 )
-            self._skills[name] = SkillMeta(
+            skills[name] = SkillMeta(
                 name=name,
                 description=description,
-                path=skill_md.resolve(),
+                path=skill_md,
                 when_to_use=str(meta.get("when_to_use") or "").strip(),
             )
             loaded += 1
 
+        self._skills = skills
+        self._scanned = True
         if skipped:
             logger.info(
                 "Skills: loaded %d skill(s) from %s; skipped %d (%s).",
@@ -200,12 +215,12 @@ class SkillsIndex:
         (with optional ``when_to_use``) live here — full instructions load lazily
         through the ``read_skills`` tool."""
         self.ensure_scanned()
-        if not self._skills:
+        skills = self._skills
+        if not skills:
             return ""
 
         lines = ["<available_skills>"]
-        for name in sorted(self._skills):
-            skill = self._skills[name]
+        for name, skill in sorted(skills.items()):
             description = _clip(skill.description, _DESCRIPTION_PROMPT_LIMIT)
             if skill.when_to_use:
                 description = f"{description} — {skill.when_to_use}"
@@ -221,10 +236,7 @@ class SkillsIndex:
             "\nBefore writing code or producing output for a task that plausibly "
             "matches one or more of the descriptions above, call read_skills with "
             "ALL plausibly relevant skill names in a single call, and follow their "
-            "instructions before starting the task. If a SKILL.md references other "
-            "files in its own folder (e.g. REFERENCE.md, scripts/), read those with "
-            "read_file, using the folder path read_skills gives you, only when the "
-            "current subtask actually needs them."
+            "instructions before starting the task. " + _REFERENCE_GUIDANCE
         )
         return "\n".join(lines)
 
@@ -310,6 +322,26 @@ def get_skills_dir() -> Path:
     return _RUNTIME.resolve_skills_dir()
 
 
+def resolve_skill_file(skill: str, path: str) -> Path:
+    """Resolve a local reference using the indexed name, including frontmatter aliases."""
+    if not skills_tool_enabled():
+        raise PermissionError("Skill file access is disabled.")
+    if not isinstance(skill, str) or not skill.strip():
+        raise ValueError("Provide a skill name from read_skills.")
+    index = get_skills_index()
+    meta = index.get(skill.strip())
+    if meta is None:
+        raise FileNotFoundError(f"Unknown skill {skill!r}. Use a name from read_skills.")
+    relative = path.strip().replace("\\", "/")
+    if not relative or PureWindowsPath(relative).anchor or re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", relative):
+        raise ValueError("A skill reference must be a local path relative to SKILL.md.")
+    folder = meta.path.parent.resolve()
+    target = (folder / relative).resolve()
+    if not folder.is_relative_to(index.skills_dir) or not target.is_relative_to(folder):
+        raise PermissionError(f"Reference {path!r} is outside the folder of skill {skill!r}.")
+    return target
+
+
 def skills_tool_enabled() -> bool:
     if _RUNTIME.config is not None:
         return bool(getattr(_RUNTIME.config, "enable_skills_tool", True))
@@ -368,10 +400,8 @@ def read_skills(names: list[str]) -> str:
 
     Pass every plausibly relevant skill name from <available_skills> in one call
     (e.g. names=["pdf", "design"]) so they load together. Returns each skill's
-    complete SKILL.md content, labeled with its name and folder path (relative to
-    the project root). If a skill's instructions reference other files in that
-    same folder, read those separately with read_file — the folder path given
-    here is what you need to build those paths.
+    complete SKILL.md content, labeled with its name and folder. Pass that name
+    as skill and the local reference as path to read_file when needed.
     """
     index = get_skills_index()
     requested = _coerce_names(names)
@@ -387,8 +417,8 @@ def read_skills(names: list[str]) -> str:
             missing.append(name)
             continue
         try:
-            content = meta.path.read_text(encoding="utf-8-sig")
-        except OSError as exc:
+            content = index.read_manifest(meta.path)
+        except (OSError, UnicodeError) as exc:
             parts.append(f"=== Skill: {name} (folder: {_relative_folder(meta.path)}) ===\n[Unreadable: {exc}]")
             continue
         parts.append(
@@ -404,6 +434,8 @@ def read_skills(names: list[str]) -> str:
     if not parts:
         return "No skills found."
 
+    if len(missing) < len(requested):
+        parts.append(_REFERENCE_GUIDANCE)
     result = "\n\n".join(parts)
 
     # Skill instructions must never be silently truncated. read_skills is

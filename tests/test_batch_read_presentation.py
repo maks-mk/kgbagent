@@ -34,6 +34,15 @@ def test_batch_read_labels_show_unique_paths(name, requests, expected):
     assert format_tool_display(name, {"requests": requests}) == f"{name}({expected})"
 
 
+def test_skill_and_workspace_reads_with_the_same_filename_have_distinct_labels():
+    args = {"skill": "pdf", "path": "guide.md"}
+    assert build_tool_ui_labels("read_file", args)["subtitle"] == "guide.md (pdf)"
+    batch = {"skill": "pdf", "requests": [
+        {"path": "guide.md"}, {"path": "guide.md", "skill": "docx"}, {"path": "guide.md", "skill": None},
+    ]}
+    assert build_tool_ui_labels("read_file", batch)["subtitle"] == "guide.md (pdf), guide.md (docx), guide.md"
+
+
 @pytest.mark.parametrize("requests", [None, [], [{}], [None], [{"path": None}], {"path": "one.py"}])
 def test_batch_read_without_paths_stays_partial(requests):
     labels = build_tool_ui_labels("read_file", {"requests": requests})

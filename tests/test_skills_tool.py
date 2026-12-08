@@ -1,11 +1,12 @@
 import shutil
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from uuid import uuid4
 
 from core.config import AgentConfig
 from core.tool_output_compressor import COMPRESSIBLE_TOOL_NAMES
-from tools import skills as skills_module
+from tools import filesystem, skills as skills_module
 from tools.skills import (
     SkillsIndex,
     build_skills_prompt_block,
@@ -62,6 +63,8 @@ class SkillsToolTests(unittest.IsolatedAsyncioTestCase):
         # Isolate the process-wide skills runtime between tests.
         self.addCleanup(lambda: set_runtime_config(None))
         self.addCleanup(lambda: set_working_directory(Path.cwd()))
+        self.addCleanup(filesystem.set_working_directory, str(filesystem.fs_manager.cwd))
+        self.addCleanup(filesystem.set_read_only_roots, filesystem.fs_manager.read_only_roots)
 
     def _write_skill(self, folder: str, content: str) -> None:
         skill_dir = self.skills_dir / folder
@@ -86,6 +89,14 @@ class SkillsToolTests(unittest.IsolatedAsyncioTestCase):
         set_working_directory(self.root)
         set_runtime_config(config)
         return config
+
+    async def _project_tools(self, **overrides):
+        project = self.root / "project"
+        project.mkdir(exist_ok=True)
+        registry = ToolRegistry(self._make_config(MCP_CONFIG_PATH=self.root / "mcp.json", **overrides))
+        await registry.load_all()
+        registry.sync_working_directory(project)
+        return registry, {tool.name: tool for tool in registry.active_tools()}
 
     # --- scanning -------------------------------------------------------
 
@@ -200,9 +211,124 @@ class SkillsToolTests(unittest.IsolatedAsyncioTestCase):
 
     # --- auxiliary files via read_file read-only root ------------------
 
-    def test_skills_folder_readable_outside_workspace_but_not_writable(self):
-        import tools.filesystem as filesystem
+    async def test_follow_skill_reference_with_a_shadow_file_in_another_project(self):
+        self.skills_dir = self.root / "skiils"
+        self._write_skill("pdf-package", VALID_SKILL + "\n[Guide](docs/guide.md)\n")
+        reference = self.skills_dir / "pdf-package" / "docs" / "guide.md"
+        reference.parent.mkdir()
+        reference.write_text("Installed guide\nSecond page", encoding="utf-8")
+        with patch.object(skills_module._SkillsRuntime, "_AGENT_ROOT", self.root):
+            _, catalog = await self._project_tools(SKILLS_DIR="skiils")
+            project = self.root / "project"
+            for name in ("docs/guide.md", "skiils/pdf-package/docs/guide.md"):
+                shadow = project / name
+                shadow.parent.mkdir(parents=True)
+                shadow.write_text("Workspace guide", encoding="utf-8")
 
+            manifest = catalog["read_skills"].invoke({"names": ["pdf-processing"]})
+            self.assertIn("[Guide](docs/guide.md)", manifest)
+            self.assertIn("folder: skiils/pdf-package", manifest)
+            self.assertIn("read_file(skill=", manifest)
+            self.assertIn("fetch_content", manifest)
+            self.assertNotIn(str(self.root), manifest)
+            self.assertNotIn("Installed guide", manifest)
+            read = catalog["read_file"].invoke
+            args = {"skill": "pdf-processing", "path": "docs/guide.md"}
+            self.assertEqual(read(args), "Installed guide\nSecond page")
+            page = read({**args, "limit": 1})
+            self.assertIn("path='docs/guide.md', skill='pdf-processing', offset=1", page)
+            self.assertNotIn(str(self.root), page)
+            self.assertTrue(read({**args, "offset": 1}).startswith("Second page"))
+            self.assertEqual(read({"path": "docs/guide.md"}), "Workspace guide")
+
+    async def test_batch_skill_defaults_overrides_and_partial_failures(self):
+        self._write_skill("pdf", VALID_SKILL)
+        self._write_skill("docx", SECOND_SKILL)
+        for folder in ("pdf", "docx"):
+            (self.skills_dir / folder / "guide.md").write_text(f"{folder} first\n{folder} second", encoding="utf-8")
+        _, catalog = await self._project_tools()
+        (self.root / "project" / "guide.md").write_text("workspace copy", encoding="utf-8")
+        result = catalog["read_file"].invoke({"skill": "pdf-processing", "requests": [
+            {"path": "guide.md", "limit": 1},
+            {"skill": "docx-writing", "path": "guide.md"},
+            {"skill": None, "path": "guide.md"},
+            {"skill": "unknown", "path": "guide.md"},
+        ]})
+        self.assertIn("1 of 4 requests failed", result)
+        self.assertIn("pdf first", result)
+        self.assertIn('path="guide.md", skill="pdf-processing", offset=1', result)
+        self.assertIn("docx first\ndocx second", result)
+        self.assertIn("workspace copy", result)
+        self.assertIn("ERROR[NOT_FOUND]", result)
+        self.assertNotIn(str(self.root), result)
+
+    async def test_skill_paths_are_local_to_the_named_skill(self):
+        self._write_skill("pdf", VALID_SKILL)
+        self._write_skill("docx", SECOND_SKILL)
+        _, catalog = await self._project_tools()
+        read = catalog["read_file"].invoke
+        for path in ("../docx/SKILL.md", r"..\docx\SKILL.md"):
+            with self.subTest(path=path):
+                self.assertTrue(read({"skill": "pdf-processing", "path": path}).startswith("ERROR[ACCESS_DENIED]"))
+        for path in ("D:/file.md", "D:file.md", "/file.md", "file:///file.md", "https://example.invalid/"):
+            with self.subTest(path=path):
+                self.assertTrue(read({"skill": "pdf-processing", "path": path}).startswith("ERROR[VALIDATION]"))
+        (self.root / "project" / "guide.md").write_text("workspace only", encoding="utf-8")
+        self.assertTrue(read({"skill": "pdf-processing", "path": "guide.md"}).startswith("ERROR[NOT_FOUND]"))
+
+    async def test_skill_reference_follows_only_links_inside_the_skill(self):
+        self._write_skill("pdf", VALID_SKILL)
+        self._write_skill("docx", SECOND_SKILL)
+        folder = self.skills_dir / "pdf"
+        try:
+            (folder / "inside.md").symlink_to(folder / "SKILL.md")
+            (folder / "outside.md").symlink_to(self.skills_dir / "docx" / "SKILL.md")
+        except OSError as exc:
+            self.skipTest(f"File symlinks unavailable: {exc}")
+        _, catalog = await self._project_tools()
+        read = catalog["read_file"].invoke
+        self.assertIn("# PDF Processing", read({"skill": "pdf-processing", "path": "inside.md"}))
+        self.assertTrue(read({"skill": "pdf-processing", "path": "outside.md"}).startswith("ERROR[ACCESS_DENIED]"))
+
+    async def test_skill_reads_follow_the_effective_tool_setting(self):
+        self._write_skill("pdf", VALID_SKILL)
+        registry, catalog = await self._project_tools(ENABLE_SKILLS_TOOL=False)
+        args = {"skill": "pdf-processing", "path": "SKILL.md"}
+        read = catalog["read_file"].invoke
+        self.assertTrue(read(args).startswith("ERROR[ACCESS_DENIED]"))
+        registry.set_tool_enabled("read_skills", True)
+        self.assertIn("# PDF Processing", read(args))
+        _, restored = await self._project_tools(ENABLE_SKILLS_TOOL=False)
+        self.assertIn("read_skills", restored)
+        self.assertIn("# PDF Processing", restored["read_file"].invoke(args))
+        registry.set_tool_enabled("read_skills", False)
+        self.assertTrue(read(args).startswith("ERROR[ACCESS_DENIED]"))
+
+    async def test_linked_manifest_uses_its_own_folder_for_references(self):
+        folder = self.skills_dir / "pdf"
+        folder.mkdir()
+        template = self.skills_dir / "template.md"
+        template.write_text(VALID_SKILL, encoding="utf-8")
+        manifest = folder / "SKILL.md"
+        try:
+            manifest.symlink_to(template)
+        except OSError as exc:
+            self.skipTest(f"File symlinks unavailable: {exc}")
+        (folder / "guide.md").write_text("Package copy", encoding="utf-8")
+        (self.skills_dir / "guide.md").write_text("Wrong copy", encoding="utf-8")
+        _, catalog = await self._project_tools()
+        read_skill = catalog["read_skills"].invoke
+        self.assertIn("folder: skills/pdf", read_skill({"names": ["pdf-processing"]}))
+        self.assertEqual(catalog["read_file"].invoke({"skill": "pdf-processing", "path": "guide.md"}), "Package copy")
+        external = self.root / "external.md"
+        external.write_text("External contents", encoding="utf-8")
+        manifest.unlink()
+        manifest.symlink_to(external)
+        result = read_skill({"names": ["pdf-processing"]})
+        self.assertIn("[Unreadable:", result)
+        self.assertNotIn("External contents", result)
+
+    def test_skills_folder_readable_outside_workspace_but_not_writable(self):
         self._write_skill("pdf-processing", VALID_SKILL)
         aux = self.skills_dir / "pdf-processing" / "REFERENCE.md"
         aux.write_text("Справочные детали.", encoding="utf-8")

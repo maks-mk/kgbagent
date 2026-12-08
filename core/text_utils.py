@@ -455,7 +455,11 @@ def _paths_summary(value: Any, max_length: int = 120) -> str:
     return truncate_value(", ".join(parts), max_length) if parts else ""
 
 
-def read_file_request_paths(requests: Any) -> list[str]:
+def _read_path_label(path: str, skill: Any) -> str:
+    return f"{path} ({skill.strip()})" if isinstance(skill, str) and skill.strip() else path
+
+
+def read_file_request_paths(requests: Any, default_skill: Any = None) -> list[str]:
     """Collect distinct batch-read targets from complete or streamed arguments."""
     if not isinstance(requests, (list, tuple)):
         return []
@@ -466,7 +470,7 @@ def read_file_request_paths(requests: Any) -> list[str]:
         for key in ("path", "file_path", "filepath", "dir_path", "directory_path"):
             value = request.get(key)
             if isinstance(value, str) and value.strip():
-                path = value.strip()
+                path = _read_path_label(value.strip(), request.get("skill", default_skill))
                 if path not in paths:
                     paths.append(path)
                 break
@@ -475,7 +479,7 @@ def read_file_request_paths(requests: Any) -> list[str]:
 
 def _format_path_tool(tool_name: str, tool_args: Dict[str, Any]) -> str | None:
     if tool_name in {"read_file", "Read"}:
-        paths = read_file_request_paths(tool_args.get("requests"))
+        paths = read_file_request_paths(tool_args.get("requests"), tool_args.get("skill"))
         if paths:
             return f"{tool_name}({', '.join(paths)})"
     path_value = tool_args.get("file_path") or tool_args.get("path") or tool_args.get("dir_path")
@@ -486,7 +490,10 @@ def _format_path_tool(tool_name: str, tool_args: Dict[str, Any]) -> str | None:
         if paths_summary:
             return f"{tool_name}({paths_summary})"
         return None
-    return f"{tool_name}({abbreviate_path(str(path_value))})"
+    path = abbreviate_path(str(path_value))
+    if tool_name in {"read_file", "Read"}:
+        path = _read_path_label(path, tool_args.get("skill"))
+    return f"{tool_name}({path})"
 
 
 def _format_query_tool(tool_name: str, tool_args: Dict[str, Any]) -> str | None:
@@ -693,7 +700,7 @@ def tool_target_summary(tool_name: str, tool_args: Dict[str, Any]) -> str:
         "SearchReplace",
     }:
         if normalized_name in {"read_file", "Read"}:
-            paths = read_file_request_paths(args.get("requests"))
+            paths = read_file_request_paths(args.get("requests"), args.get("skill"))
             if paths:
                 return _paths_summary(paths)
         if normalized_name == "read_images":
@@ -703,7 +710,10 @@ def tool_target_summary(tool_name: str, tool_args: Dict[str, Any]) -> str:
         path_value = args.get("file_path") or args.get("path") or args.get("dir_path")
         if not path_value:
             path_value = _first_path_item(args.get("paths"))
-        return abbreviate_path(str(path_value)) if path_value else ""
+        path = abbreviate_path(str(path_value)) if path_value else ""
+        if path and normalized_name in {"read_file", "Read"}:
+            return _read_path_label(path, args.get("skill"))
+        return path
     if normalized_name in {"ls", "LS", "list_directory"}:
         path_value = args.get("path")
         return abbreviate_path(str(path_value)) if path_value else "current directory"

@@ -9,6 +9,7 @@ from core.config import DEFAULT_MAX_FILE_SIZE, DEFAULT_READ_LIMIT
 from core.errors import ErrorType, format_error
 from core.safety_policy import SafetyPolicy
 from core.utils import truncate_output
+from tools.skills import resolve_skill_file
 
 from .editing import edit_text_file
 from .pathing import (
@@ -46,7 +47,7 @@ class FilesystemManager:
     def _count_lines(self, path: Path) -> int:
         return count_file_lines(path)
 
-    def _resolve_path(self, path_str: str, *, for_read: bool = False) -> Path:
+    def _resolve_path(self, path_str: str | Path, *, for_read: bool = False) -> Path:
         extra = self.read_only_roots if for_read else ()
         return resolve_path(self.cwd, self.virtual_mode, path_str, extra)
 
@@ -92,7 +93,7 @@ class FilesystemManager:
         except Exception as exc:
             return format_error(ErrorType.EXECUTION, str(exc))
 
-    def _read_file_page(self, path: str, offset: int, limit: int, show_line_numbers: bool, char_budget: int) -> dict:
+    def _read_file_page(self, path: str, offset: int, limit: int, show_line_numbers: bool, char_budget: int, *, skill: str | None = None) -> dict:
         """Read a bounded page; metadata is kept separate so truncation cannot hide it."""
         try:
             if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
@@ -101,7 +102,8 @@ class FilesystemManager:
                 raise ValueError("limit must be a positive integer.")
             if not isinstance(show_line_numbers, bool):
                 raise ValueError("show_line_numbers must be a boolean.")
-            target = self._resolve_path(path, for_read=True)
+            read_path = resolve_skill_file(skill, path) if skill is not None else path
+            target = self._resolve_path(read_path, for_read=True)
             if not target.exists():
                 return {"error": format_error(ErrorType.NOT_FOUND, f"File '{path}' not found.")}
             if not target.is_file():
@@ -140,15 +142,19 @@ class FilesystemManager:
                     "truncated_line": truncated_line, "lines_read": lines_read}
         except UnicodeDecodeError:
             return {"error": format_error(ErrorType.VALIDATION, "File is not valid UTF-8. Convert it to UTF-8 before reading.")}
+        except FileNotFoundError as exc:
+            return {"error": format_error(ErrorType.NOT_FOUND, exc.strerror or str(exc))}
+        except PermissionError as exc:
+            return {"error": format_error(ErrorType.ACCESS_DENIED, exc.strerror or str(exc))}
         except ValueError as exc:
             return {"error": format_error(ErrorType.VALIDATION, str(exc))}
         except Exception as exc:
             return {"error": format_error(ErrorType.EXECUTION, f"Error reading file: {exc}")}
 
 
-    def read_file(self, path: str, offset: int = 0, limit: int = DEFAULT_READ_LIMIT, show_line_numbers: bool = False) -> str:
+    def read_file(self, path: str, offset: int = 0, limit: int = DEFAULT_READ_LIMIT, show_line_numbers: bool = False, *, skill: str | None = None) -> str:
         budget = max(0, self._tool_limit())
-        page = self._read_file_page(path, offset, limit, show_line_numbers, budget)
+        page = self._read_file_page(path, offset, limit, show_line_numbers, budget, skill=skill)
         if "error" in page:
             return self._truncate(page["error"], source="read_file")
         if page["size"] == 0:
@@ -165,9 +171,10 @@ class FilesystemManager:
                              "ranges or increase max_tool_output.")
             end_index = page["end"]
             if page["total"] > end_index:
+                scope = f", skill={skill!r}" if skill is not None else ""
                 metadata += (f"\n\n[TRUNCATED] Showing lines {offset + 1}-{end_index} of {page['total']} "
                              f"({page['size']} bytes total). "
-                             f"To continue: read_file(path={path!r}, offset={end_index}, "
+                             f"To continue: read_file(path={path!r}{scope}, offset={end_index}, "
                              f"limit={page['limit']}, show_line_numbers={show_line_numbers})")
             elif (offset or show_line_numbers) and not page["truncated_line"]:
                 metadata += f"\n\n[EOF] Lines {offset + 1}-{end_index} of {page['total']} ({page['size']} bytes)."
@@ -198,12 +205,19 @@ class FilesystemManager:
             return self._truncate(format_error(ErrorType.VALIDATION, "limit must be a positive integer."), source="read_file")
         if not isinstance(requests, list) or not 1 <= len(requests) <= 8:
             return self._truncate(format_error(ErrorType.VALIDATION, "requests must contain 1-8 file ranges."), source="read_file")
+        labels = []
         for index, request in enumerate(requests, 1):
-            if not isinstance(request, dict) or set(request) - {"path", "offset", "limit", "show_line_numbers"}:
+            if not isinstance(request, dict) or set(request) - {"path", "skill", "offset", "limit", "show_line_numbers"}:
                 return self._truncate(format_error(ErrorType.VALIDATION, f"Request {index}: invalid fields."), source="read_file")
             if not isinstance(request.get("path"), str) or not request["path"].strip():
                 return self._truncate(format_error(ErrorType.VALIDATION, f"Request {index}: path is required."), source="read_file")
-        labels = [json.dumps(request["path"], ensure_ascii=False) for request in requests]
+            label = json.dumps(request["path"], ensure_ascii=False)
+            skill = request.get("skill")
+            if skill is not None:
+                if not isinstance(skill, str) or not skill.strip():
+                    return self._truncate(format_error(ErrorType.VALIDATION, f"Request {index}: skill must be a non-empty name."), source="read_file")
+                label += f", skill={json.dumps(skill, ensure_ascii=False)}"
+            labels.append(label)
         # Reserve headers, errors, totals, and continuation for every item, before IO.
         numeric_width = len(str(self.safety_policy.max_file_size if self.safety_policy else DEFAULT_MAX_FILE_SIZE))
         reserves = [
@@ -238,7 +252,7 @@ class FilesystemManager:
                              + f"\n--- End request {index} ---")
                 continue
             else:
-                page = self._read_file_page(request["path"], offset, min(limit, line_allowance), numbered, allowance)
+                page = self._read_file_page(request["path"], offset, min(limit, line_allowance), numbered, allowance, skill=request.get("skill"))
             if "error" in page:
                 error = page["error"]
                 failures.append(error.split("]: ", 1)[0].removeprefix("ERROR["))

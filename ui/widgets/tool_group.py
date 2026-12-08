@@ -115,7 +115,7 @@ class ToolGroupWidget(QFrame):
         """Count files/images rather than calls or repeated ranges of one file."""
         args = card.payload.get("args")
         if str(card.payload.get("name", "")).strip() in {"read_file", "Read"} and isinstance(args, dict):
-            paths = read_file_request_paths(args.get("requests"))
+            paths = read_file_request_paths(args.get("requests"), args.get("skill"))
             if paths:
                 return len(paths)
         paths = args.get("paths") if isinstance(args, dict) else None

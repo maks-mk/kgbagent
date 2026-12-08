@@ -109,6 +109,7 @@ class ToolRegistry:
             if default_enabled:
                 self.disabled_local_tools.add(name)
 
+        self._sync_skills_config(reset_workspace=True)
         if self.config.mcp_config_path.exists():
             await self._load_mcp_tools()
 
@@ -156,6 +157,8 @@ class ToolRegistry:
         else:
             self.disabled_local_tools.add(name)
         self._persist_builtin_tool_state(name, bool(enabled))
+        if name == "read_skills":
+            self._sync_skills_config()
         return catalog_changed
 
     def _activate_builtin_tool(self, tool: BaseTool) -> bool:
@@ -322,6 +325,7 @@ class ToolRegistry:
                 spec.configure(module, self.config)
             except Exception:
                 logger.debug("Failed to reconfigure %s tools.", spec.name, exc_info=True)
+        self._sync_skills_config()
 
     def _loader_specs(self) -> List[ToolLoaderSpec]:
         return [
@@ -428,7 +432,6 @@ class ToolRegistry:
                 enabled=lambda config: getattr(config, "enable_skills_tool", True),
                 module_name="tools.skills",
                 tool_names=("read_skills",),
-                configure=self._configure_skills,
                 metadata={
                     "read_skills": ToolMetadata(
                         name="read_skills",
@@ -533,38 +536,29 @@ class ToolRegistry:
         if hasattr(module, "set_runtime_config"):
             module.set_runtime_config(config)
 
-    @staticmethod
-    def _configure_skills(module: Any, config: AgentConfig) -> None:
-        if hasattr(module, "set_runtime_config"):
-            module.set_runtime_config(config)
-        if hasattr(module, "set_working_directory"):
-            module.set_working_directory(str(Path.cwd()))
-        ToolRegistry._register_skills_read_root(module, config)
+    def _sync_skills_config(self, *, reset_workspace: bool = False) -> None:
+        """Apply the same effective skill setting to the index and file reads."""
+        if "read_skills" not in self.builtin_specs:
+            return
+        from tools import skills
 
-    @staticmethod
-    def _register_skills_read_root(module: Any, config: AgentConfig) -> None:
-        """Expose the skills folder as a read-only root for read_file/list_files
-        so a skill's auxiliary files stay readable when it lives outside the
-        workspace (e.g. bundled next to the executable)."""
-        try:
-            import tools.filesystem as filesystem
-        except Exception:
-            return
-        setter = getattr(filesystem, "set_read_only_roots", None)
-        if not callable(setter):
-            return
-        roots: tuple[Any, ...] = ()
-        enabled = getattr(module, "skills_tool_enabled", None)
-        get_dir = getattr(module, "get_skills_dir", None)
-        if callable(get_dir) and (enabled is None or enabled()):
+        config = self.config
+        overrides = self.mcp_config.get(_BUILTIN_TOOLS_CONFIG_KEY)
+        override = overrides.get("read_skills") if isinstance(overrides, dict) else None
+        if isinstance(override, bool) and override != config.enable_skills_tool:
+            config = config.model_copy(update={"enable_skills_tool": override})
+        skills.set_runtime_config(config)
+        if reset_workspace:
+            skills.set_working_directory(Path.cwd())
+        if "read_file" in self.builtin_specs:
+            from tools.filesystem import set_read_only_roots
+
             try:
-                roots = (get_dir(),)
-            except Exception:
+                roots = (skills.get_skills_dir(),) if config.enable_skills_tool else ()
+            except (OSError, ValueError) as exc:
+                logger.warning("Unable to resolve the configured skills directory: %s", exc)
                 roots = ()
-        try:
-            setter(roots)
-        except Exception:
-            logger.debug("Failed to register skills read-only root.", exc_info=True)
+            set_read_only_roots(roots)
 
     @staticmethod
     def _configure_shell(module: Any, config: AgentConfig) -> None:

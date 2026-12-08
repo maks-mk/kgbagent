@@ -31,7 +31,7 @@ class FilesystemBackend(Protocol):
     safety_policy: SafetyPolicy | None
 
     def set_policy(self, policy: SafetyPolicy) -> None: ...
-    def read_file(self, path: str, offset: int = 0, limit: int = 2000, show_line_numbers: bool = False) -> str: ...
+    def read_file(self, path: str, offset: int = 0, limit: int = 2000, show_line_numbers: bool = False, *, skill: str | None = None) -> str: ...
     def read_files(self, requests: list[dict[str, Any]], limit: int = 2000) -> str: ...
     def write_file(self, path: str, content: str) -> str: ...
     def edit_file(self, path: str, old_string: str | None = None, new_string: str | None = None, *, replace_all: bool = False, match_mode: str = "exact", edits: list[dict[str, Any]] | None = None) -> str: ...
@@ -165,6 +165,7 @@ class ReadFileRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     path: str = Field(min_length=1, validation_alias=AliasChoices("path", *_PATH_ALIASES), description="Text file path.")
+    skill: str | None = Field(default=None, min_length=1, description="Indexed skill name. Omit to inherit the call's skill, or use null for a workspace path.")
     offset: int = Field(default=0, ge=0, description="Zero-based starting line; omit to inherit the top-level offset.")
     limit: int = Field(default=2000, ge=1, description="Maximum lines; shares the call's line/output budget.")
     show_line_numbers: bool = Field(default=False, description="Prefix lines with their one-based numbers; omit to inherit the top-level setting.")
@@ -174,6 +175,7 @@ class ReadFileInput(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     path: str | None = Field(default=None, validation_alias=AliasChoices("path", *_PATH_ALIASES), description="Single text file path; omit or use null when using requests.")
+    skill: str | None = Field(default=None, min_length=1, description="Name from read_skills. Resolves path relative to that skill's SKILL.md. Also sets the default skill for requests.")
     offset: int = Field(default=0, ge=0, description="Zero-based starting line for a single file, or default offset for requests. Explicit per-item offsets take precedence.")
     limit: int = Field(default=2000, ge=1, description="Maximum lines for a single file or shared across all requests.")
     show_line_numbers: bool = Field(default=False, description="Show one-based line numbers for a single file, or by default for requests. Explicit per-item settings take precedence.")
@@ -318,10 +320,11 @@ class ReadImagesInput(BaseModel):
 @tool("read_file", args_schema=ReadFileInput)
 def read_file_tool(
     path: str | None = None, offset: int = 0, limit: int = 2000, show_line_numbers: bool = False,
-    requests: list[ReadFileRequest] | None = None,
+    requests: list[ReadFileRequest] | None = None, skill: str | None = None,
 ) -> str:
     """Read one text file with pagination, or up to 8 file ranges with a shared budget and optional defaults."""
     backend = _get_synced_backend()
+    scope = {"skill": skill} if skill is not None else {}
     if requests is not None:
         if path is not None and path.strip():
             return format_error(ErrorType.VALIDATION, "Provide either path or requests, not both. For batch reads, put every path inside requests and omit the top-level path (or set it to null).")
@@ -330,12 +333,12 @@ def read_file_tool(
             # Keep explicit 0/False overrides while inheriting only omitted fields.
             request = item.model_dump(exclude_unset=True) if isinstance(item, BaseModel) else item
             if isinstance(request, dict):
-                request = {"offset": offset, "show_line_numbers": show_line_numbers, **request}
+                request = {"offset": offset, "show_line_numbers": show_line_numbers, **scope, **request}
             ranges.append(request)
         return backend.read_files(ranges, limit=limit)
     if not path or not path.strip():
         return format_error(ErrorType.VALIDATION, "Provide path or requests.")
-    return backend.read_file(path, offset, limit, show_line_numbers)
+    return backend.read_file(path, offset, limit, show_line_numbers, **scope)
 
 
 @tool("write_file", args_schema=WriteFileInput)

@@ -126,7 +126,7 @@ ENABLE_FILESYSTEM_TOOLS=true
 # <available_skills> в системный промпт (по умолчанию true).
 ENABLE_SKILLS_TOOL=true
 # Директория со скиллами (папки с SKILL.md). Относительный путь резолвится
-# от корня рабочей директории.
+# от каталога установки агента (рядом с .exe в Windows-сборке).
 SKILLS_DIR=skills
 
 # Shell / Терминал (выполнение команд cmd/bash).
