@@ -6,7 +6,7 @@ from typing import Any
 from core.text_replay import assistant_replay_remainder, common_prefix_length, normalized_replay_text, similar_prefix_boundary
 from core.text_utils import format_elapsed_seconds
 
-from PySide6.QtCore import QTimer, Qt, Signal
+from PySide6.QtCore import QCoreApplication, QElapsedTimer, QEvent, QTimer, Qt, Signal
 from PySide6.QtWidgets import QHBoxLayout, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget
 
 from .foundation import CollapsibleSection, TRANSCRIPT_MAX_WIDTH, _fa_icon
@@ -68,25 +68,23 @@ class ConversationTurnWidget(QWidget):
         return incoming if remainder is None else remainder
 
     def _append_block(self, kind: str, widget: QWidget) -> QWidget:
-        self._layout.addWidget(widget)
-        self._timeline.append((kind, widget))
         if self.status_widget is not None and kind != "stats":
-            self._layout.removeWidget(self.status_widget)
-            self._layout.addWidget(self.status_widget)
+            self._layout.insertWidget(self._layout.indexOf(self.status_widget), widget)
+        else:
+            self._layout.addWidget(widget)
+        self._timeline.append((kind, widget))
         return widget
 
     def set_status(self, label: str, *, meta: str = "", phase: str = "working") -> None:
         if self.status_widget is None:
             self.status_widget = StatusIndicatorWidget(label, parent=self)
             self._layout.addWidget(self.status_widget)
-        else:
-            self._layout.removeWidget(self.status_widget)
-            self._layout.addWidget(self.status_widget)
         self.status_widget.set_state(label, meta=meta, phase=phase)
 
     def clear_status(self) -> None:
         if self.status_widget is None:
             return
+        self.status_widget.hide()
         self._layout.removeWidget(self.status_widget)
         self.status_widget.deleteLater()
         self.status_widget = None
@@ -283,6 +281,8 @@ class ConversationTurnWidget(QWidget):
                 self._group_work(work, title, expanded=final is None, stats=stats_widget)
             elif stats_widget is not None:
                 self._layout.insertWidget(1, stats_widget)
+                if self.isVisible():
+                    stats_widget.show()
             self._layout.setContentsMargins(0, 0, 0, 12)
         if outcome == "failed":
             self.add_notice(message or "Run failed", level="error")
@@ -317,6 +317,8 @@ class ConversationTurnWidget(QWidget):
             self.work_section.layout().setAlignment(button, Qt.AlignLeft | Qt.AlignAbsolute)
         button.pressed.connect(self._work_header_pressed)
         self._layout.insertWidget(1, self.work_section)
+        if self.isVisible():
+            self.work_section.show()
 
     def _work_header_pressed(self) -> None:
         self.work_toggle_pressed.emit(self.work_section.toggle_button)
@@ -386,6 +388,8 @@ class ConversationTurnWidget(QWidget):
 
 class ChatTranscriptWidget(QWidget):
     HISTORY_BATCH_SIZE = 10
+    _FOLLOW_FRAME_MS = 16
+    _FOLLOW_LINE_MS = 56
 
     def __init__(self, history_batch_size: int | None = None) -> None:
         super().__init__()
@@ -401,14 +405,14 @@ class ChatTranscriptWidget(QWidget):
             requested = self.HISTORY_BATCH_SIZE
         self.history_batch_size = min(200, requested)
         self._auto_follow_enabled = True
-        self._pending_scroll = False
-        self._pending_force_scroll = False
+        self._smooth_follow = False
         self._programmatic_scroll = False
-        self._range_follow_ticket = 0
-        self._range_follow_force = False
+        self._last_scroll_value = 0
+        self._scroll_elapsed = QElapsedTimer()
         self._scroll_timer = QTimer(self)
-        self._scroll_timer.setSingleShot(True)
-        self._scroll_timer.timeout.connect(self._flush_pending_scroll)
+        self._scroll_timer.setTimerType(Qt.PreciseTimer)
+        self._scroll_timer.setInterval(self._FOLLOW_FRAME_MS)
+        self._scroll_timer.timeout.connect(self._advance_follow)
         self._older_turns: list[dict[str, Any]] = []
         self._history_button = None
         self._loading_history = False
@@ -450,7 +454,9 @@ class ChatTranscriptWidget(QWidget):
         self.scroll.setWidget(self.container)
         outer.addWidget(self.scroll)
         scrollbar = self.scroll.verticalScrollBar()
-        scrollbar.valueChanged.connect(self._handle_scrollbar_value_changed)
+        scrollbar.valueChanged.connect(self._handle_scrollbar_input)
+        scrollbar.sliderPressed.connect(self._handle_scrollbar_input)
+        scrollbar.sliderReleased.connect(self._handle_scrollbar_input)
         scrollbar.rangeChanged.connect(self._handle_scrollbar_range_changed)
 
         self.jump_to_latest_button = QPushButton(_fa_icon("fa5s.arrow-down", size=12), "Jump to latest", self)
@@ -462,6 +468,7 @@ class ChatTranscriptWidget(QWidget):
 
     def clear_transcript(self) -> None:
         self._scroll_timer.stop()
+        self._smooth_follow = False
         self._history_anchor_timer.stop()
         self._older_turns = []
         self._history_button = None
@@ -474,10 +481,6 @@ class ChatTranscriptWidget(QWidget):
                 widget.hide()
                 widget.deleteLater()
         self._auto_follow_enabled = True
-        self._pending_scroll = False
-        self._pending_force_scroll = False
-        self._range_follow_ticket += 1
-        self._range_follow_force = False
         self.jump_to_latest_button.setVisible(False)
 
     def add_global_notice(self, message: str, level: str = "info") -> None:
@@ -560,10 +563,6 @@ class ChatTranscriptWidget(QWidget):
             anchor, anchor.mapTo(self.scroll.viewport(), anchor.rect().topLeft()).y()
         )
         self._scroll_timer.stop()
-        self._pending_scroll = False
-        self._range_follow_ticket += 1
-        self._range_follow_force = False
-        self._pending_force_scroll = False
         self._auto_follow_enabled = False
 
     def load_older_turns(self) -> None:
@@ -598,14 +597,11 @@ class ChatTranscriptWidget(QWidget):
             return
         self._restoring_history_anchor = True
         anchor, viewport_y = self._history_anchor
-        was_programmatic = self._programmatic_scroll
-        self._programmatic_scroll = True
         try:
             delta = anchor.mapTo(self.scroll.viewport(), anchor.rect().topLeft()).y() - viewport_y
             scrollbar = self.scroll.verticalScrollBar()
-            scrollbar.setValue(scrollbar.value() + delta)
+            self._set_scroll_value(scrollbar.value() + delta)
         finally:
-            self._programmatic_scroll = was_programmatic
             self._restoring_history_anchor = False
 
     @property
@@ -616,94 +612,97 @@ class ChatTranscriptWidget(QWidget):
         scrollbar = self.scroll.verticalScrollBar()
         return (scrollbar.maximum() - scrollbar.value()) <= max(threshold, scrollbar.pageStep() // 8)
 
-    def _handle_scrollbar_value_changed(self, _value: int) -> None:
+    def _handle_scrollbar_input(self) -> None:
+        scrollbar = self.scroll.verticalScrollBar()
+        value = scrollbar.value()
+        previous = self._last_scroll_value
+        self._last_scroll_value = value
         if self._programmatic_scroll:
             return
-        # QScrollBar also emits valueChanged when layout changes clamp its
-        # range. That is not a user scroll and must not release the anchor.
-        if self._history_anchor is not None and self._history_anchor_timer.isActive():
-            return
         self._history_anchor = None
-        self._auto_follow_enabled = self.is_near_bottom()
+        self._auto_follow_enabled = not scrollbar.isSliderDown() and (
+            value == scrollbar.maximum() or (value > previous and self.is_near_bottom())
+        )
         if not self._auto_follow_enabled:
-            self._range_follow_force = False
+            self._scroll_timer.stop()
         self._update_jump_button()
 
-    def _handle_scrollbar_range_changed(self, _minimum: int, _maximum: int) -> None:
+    def _handle_scrollbar_range_changed(self, minimum: int, maximum: int) -> None:
+        value = self.scroll.verticalScrollBar().value()
+        clamped = max(minimum, min(value, maximum))
+        if clamped != value:
+            # A shrinking layout can move the scrollbar without user input.
+            self._set_scroll_value(clamped)
         if self._history_anchor is not None:
             self._history_anchor_timer.start(0)
-            self._update_jump_button()
-            return
-        if not self._range_follow_ticket:
-            self._update_jump_button()
-            return
-        ticket = self._range_follow_ticket
-        QTimer.singleShot(0, self, lambda: self._follow_to_bottom(ticket))
+        elif self._auto_follow_enabled:
+            self._follow_scroll_range()
+        self._update_jump_button()
 
     def notify_content_changed(self, *, force: bool = False) -> None:
         self.queue_scroll_to_bottom(force=force)
 
+    def notify_turn_finished(self, turn: ConversationTurnWidget) -> None:
+        if turn.isVisible():
+            # The work header replaces rows above the answer. Settle both the
+            # rows and the outer scroll range before Qt paints the new positions.
+            turn.layout().activate()
+            self.layout.activate()
+            self.container.layout().activate()
+            QCoreApplication.sendEvent(self.scroll, QEvent(QEvent.LayoutRequest))
+        self.notify_content_changed()
+
     def queue_scroll_to_bottom(self, *, force: bool = False) -> None:
+        if self._history_anchor is not None or self.scroll.verticalScrollBar().isSliderDown():
+            return
         if force:
-            self._pending_force_scroll = True
-        if self._pending_scroll:
-            return
-        self._pending_scroll = True
-        self._scroll_timer.start(0)
+            self.scroll_to_bottom()
+        elif self._auto_follow_enabled:
+            self._smooth_follow = True
+            self._follow_scroll_range()
 
-    def _flush_pending_scroll(self) -> None:
-        self._pending_scroll = False
-        force = self._pending_force_scroll
-        self._pending_force_scroll = False
-        if self._history_anchor is not None or (not force and not self._auto_follow_enabled):
-            self._range_follow_ticket += 1
-            self._range_follow_force = False
-            return
-
-        self._range_follow_force = force
-        self._scrollbar_to_bottom()
-        self._auto_follow_enabled = True
-        self._update_jump_button()
-        self._schedule_follow_up_scroll(force=force)
-
-    def _scrollbar_to_bottom(self) -> None:
-        scrollbar = self.scroll.verticalScrollBar()
+    def _set_scroll_value(self, value: int) -> None:
+        was_programmatic = self._programmatic_scroll
         self._programmatic_scroll = True
-        scrollbar.setValue(scrollbar.maximum())
-        self._programmatic_scroll = False
+        try:
+            self.scroll.verticalScrollBar().setValue(value)
+        finally:
+            self._programmatic_scroll = was_programmatic
 
-    def _schedule_follow_up_scroll(self, *, force: bool) -> None:
-        self._range_follow_force = force
-        self._range_follow_ticket += 1
-        ticket = self._range_follow_ticket
-        follow_delays = (0, 20, 80)
-        for delay in follow_delays:
-            QTimer.singleShot(delay, self, lambda current=ticket: self._follow_to_bottom(current))
-        QTimer.singleShot(max(follow_delays) + 12, self, lambda current=ticket: self._finish_follow_up(current))
+    def _follow_scroll_range(self) -> None:
+        scrollbar = self.scroll.verticalScrollBar()
+        if scrollbar.value() == scrollbar.maximum():
+            self._scroll_timer.stop()
+        elif not self._smooth_follow:
+            self._set_scroll_value(scrollbar.maximum())
+        elif not self._scroll_timer.isActive():
+            self._scroll_elapsed.start()
+            self._scroll_timer.start()
 
-    def _follow_to_bottom(self, ticket: int) -> None:
-        if ticket != self._range_follow_ticket or self._history_anchor is not None:
-            return
-        if not self._range_follow_force and not self._auto_follow_enabled:
-            return
-        self._scrollbar_to_bottom()
-        self._auto_follow_enabled = True
-        self._update_jump_button()
-
-    def _finish_follow_up(self, ticket: int) -> None:
-        if ticket != self._range_follow_ticket:
-            return
-        self._range_follow_force = False
+    def _advance_follow(self) -> None:
+        scrollbar = self.scroll.verticalScrollBar()
+        distance = scrollbar.maximum() - scrollbar.value()
+        elapsed = self._scroll_elapsed.restart()
+        # Keep moving at line speed as we approach the bottom.
+        step = max(1, round(max(distance, scrollbar.singleStep()) * elapsed / self._FOLLOW_LINE_MS))
+        # At 125% scale a move of four logical pixels is five whole screen pixels.
+        # Keep glyphs on the same pixel grid when a frame can cover that distance.
+        grid = self.devicePixelRatioF().as_integer_ratio()[1]
+        if grid <= step:
+            step = round(step / grid) * grid
+        if distance - step <= step / 2:
+            step = distance
+        self._set_scroll_value(scrollbar.value() + step)
+        if scrollbar.value() == scrollbar.maximum():
+            self._scroll_timer.stop()
 
     def scroll_to_bottom(self) -> None:
         self._scroll_timer.stop()
         self._history_anchor = None
-        self._pending_scroll = False
-        self._pending_force_scroll = False
-        self._scrollbar_to_bottom()
+        self._smooth_follow = False
         self._auto_follow_enabled = True
+        self._set_scroll_value(self.scroll.verticalScrollBar().maximum())
         self._update_jump_button()
-        self._schedule_follow_up_scroll(force=True)
 
     def resizeEvent(self, event) -> None:  # type: ignore[override]
         super().resizeEvent(event)

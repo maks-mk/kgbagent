@@ -1,8 +1,8 @@
 {
   "schema_version": 2,
-  "data_version": 3,
+  "data_version": 4,
   "verified_on": "2026-09-12",
-  "verification_basis": "Same provider facts as provider_registry.json (schema_version 1, data_version 6) except the Fireworks AI entry, which was re-verified against docs.fireworks.ai on 2026-10-12 (ollama_fireworks split into ollama and fireworks), and the MiniMax entry, added and verified against platform.minimax.io on 2026-10-12. All other provider behavior was not re-verified.",
+  "verification_basis": "Same provider facts as provider_registry.json (schema_version 1, data_version 6) except the Fireworks AI entry, which was re-verified against docs.fireworks.ai on 2026-10-12 (ollama_fireworks split into ollama and fireworks), and the MiniMax entry, added and verified against platform.minimax.io on 2026-10-12. The MiniMax-M4 rule was checked against platform.minimax.io/docs/api-reference/text-openai-api on 2026-12-10. All other provider behavior was not re-verified.",
   "providers": [
     {
       "id": "openai",
@@ -149,6 +149,12 @@
       "hosts": ["api.minimax.io", "api.minimaxi.com"],
       "rules": [
         {
+          "models": { "exact": ["minimax-m4"] },
+          "param": "reasoning_effort",
+          "values": { "minimal": "low", "low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "max": "max" },
+          "notes": "MiniMax official OpenAI-compatible Chat Completions, MiniMax-M4. Top-level reasoning_effort=low|medium|high|xhigh|max, default max when omitted. Thinking cannot be disabled: none and thinking.type=disabled return 400, so none is intentionally not mapped."
+        },
+        {
           "models": { "contains": ["minimax-m3.1"] },
           "param": "reasoning_effort",
           "values": { "minimal": "low", "low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "max": "max" },
@@ -159,7 +165,7 @@
           "mode": "toggle",
           "param": "extra_body.thinking.type",
           "toggle": { "on": "adaptive", "off": "disabled" },
-          "notes": "MiniMax official Chat Completions, MiniMax-M3. Thinking is a toggle via thinking.type=adaptive|disabled (on by default when omitted); reasoning_effort does not tune M3 depth on this endpoint (effective for M3.1-Flash-Preview only). M2.x models (M2, M2.1, M2.5, M2.7 and -highspeed) intentionally have no rule: thinking cannot be disabled and has no effort levels (thinking param is accepted but ignored). Not represented: the Responses API (reasoning.effort; M3 reasoning is off by default there) and the Anthropic-compatible endpoint."
+          "notes": "MiniMax official Chat Completions, MiniMax-M3. Thinking is a toggle via thinking.type=adaptive|disabled (on by default when omitted); reasoning_effort does not tune M3 depth on this endpoint. M2.x models (M2, M2.1, M2.5, M2.7 and -highspeed) intentionally have no rule: thinking cannot be disabled and has no effort levels (thinking param is accepted but ignored). Not represented: the Responses API (reasoning.effort; M3 reasoning is off by default there) and the Anthropic-compatible endpoint."
         }
       ]
     },

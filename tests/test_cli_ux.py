@@ -2020,6 +2020,60 @@ class GuiUxTests(unittest.TestCase):
         self.assertIn("Second item", widget.parts_widgets[0].toPlainText())
         self.assertEqual(widget.parts_widgets[1].toPlainText(), "Following paragraph")
 
+    def test_streamed_list_marker_stays_in_the_existing_list(self):
+        for first, marker in (("- First", "-"), ("1. First", "2.")):
+            with self.subTest(marker=marker):
+                widget = AssistantMessageWidget()
+                self.addCleanup(widget.deleteLater)
+                widget.set_content(first)
+                body = widget.parts_widgets[0]
+                text = first + "\n\n"
+                for char in marker + " Second":
+                    text += char
+                    widget.set_content(text)
+                    self.assertEqual(widget.parts_widgets, [body])
+                self.assertIn("Second", body.toPlainText())
+                self.assertIsNotNone(body.document().lastBlock().textList())
+
+    def test_streaming_holds_an_empty_list_tail_until_it_has_content(self):
+        widget = AssistantMessageWidget()
+        self.addCleanup(widget.deleteLater)
+        widget.set_streaming(True)
+        prefix = "Summary.\n\n"
+        widget.set_content(prefix)
+        body = widget.parts_widgets[0]
+        for tail in ("-", "- *", "- **"):
+            widget.set_content(prefix + tail)
+            self.assertEqual(widget.parts_widgets, [body])
+            self.assertEqual(widget.markdown(), prefix + tail)
+
+        widget.set_content(prefix + "- **Files**")
+        self.assertEqual(widget.parts_widgets[1].toPlainText(), "Files")
+        self.assertIsNotNone(widget.parts_widgets[1].document().firstBlock().textList())
+
+        widget.set_content(prefix + "- *")
+        widget.set_streaming(False)
+        self.assertEqual(len(widget.parts_widgets), 2)
+
+        widget.set_streaming(True)
+        widget.set_content(prefix + "```text\n- *")
+        self.assertEqual(widget.parts_widgets[1].editor.toPlainText(), "- *")
+
+    def test_shortening_the_tail_keeps_previous_paragraphs_in_place(self):
+        widget = AssistantMessageWidget()
+        self.addCleanup(widget.deleteLater)
+        widget.resize(520, 300)
+        widget.show()
+        prefix = "First paragraph.\n\nSecond paragraph.\n\n"
+        widget.set_content(prefix + "The last paragraph ends with more text. " * 12)
+        self._wait_for_gui(50)
+        bodies = widget.parts_widgets[:2]
+        positions = [body.y() for body in bodies]
+        widget.set_content(prefix + "Short ending.")
+        self._wait_for_gui(50)
+        self.assertEqual(widget.parts_widgets[:2], bodies)
+        self.assertEqual([body.y() for body in bodies], positions)
+
     def test_assistant_message_widget_does_not_plain_text_draft_while_streaming(self):
         widget = AssistantMessageWidget()
         self.addCleanup(widget.deleteLater)
@@ -2053,6 +2107,23 @@ class GuiUxTests(unittest.TestCase):
         self.assertIsInstance(widget.parts_widgets[0], AutoTextBrowser)
         self.assertIsInstance(widget.parts_widgets[1], CodeBlockWidget)
         self.assertIsInstance(widget.parts_widgets[2], AutoTextBrowser)
+
+    def test_text_after_a_streamed_closing_fence_keeps_the_code_visible(self):
+        for fence in ("```", "~~~", "````"):
+            with self.subTest(fence=fence):
+                widget = AssistantMessageWidget()
+                self.addCleanup(widget.deleteLater)
+                code = "print('literal ``` and ~~~')"
+                markdown = f"Intro\n\n{fence}python\n{code}"
+                widget.set_content(markdown)
+                code_widget = widget.parts_widgets[1]
+                widget.set_content(markdown + "\n" + fence)
+                widget.set_content(markdown + "\n" + fence + "\n\nFinal words.")
+
+                self.assertEqual(len(widget.parts_widgets), 3)
+                self.assertIs(widget.parts_widgets[1], code_widget)
+                self.assertEqual(code_widget.editor.toPlainText().rstrip("\n"), code)
+                self.assertEqual(widget.parts_widgets[2].toPlainText(), "Final words.")
 
     def test_assistant_message_widget_has_no_thought_panel(self):
         widget = AssistantMessageWidget()
@@ -4886,9 +4957,42 @@ class GuiUxTests(unittest.TestCase):
 
         self.window.transcript.notify_content_changed()
         self._process_events()
-        scrollbar.setRange(0, 280)
-        self._process_events()
+        positions = []
+        scrollbar.valueChanged.connect(positions.append)
+        scrollbar.setMaximum(240)
+        scrollbar.setMaximum(280)
+        deadline = time.monotonic() + 2
+        while scrollbar.value() < scrollbar.maximum() and time.monotonic() < deadline:
+            QTest.qWait(10)
         self.assertEqual(scrollbar.value(), scrollbar.maximum())
+        self.assertTrue(any(200 < value < 280 for value in positions))
+        self.assertEqual(positions, sorted(positions))
+        steps = [second - first for first, second in zip(positions, positions[1:])]
+        self.assertNotEqual(steps[-2:], [1, 1])
+
+    def test_scrolling_up_or_holding_the_thumb_interrupts_streaming_follow(self):
+        transcript = self.window.transcript
+        scrollbar = transcript.scroll.verticalScrollBar()
+        for drag in (False, True):
+            with self.subTest(drag=drag):
+                scrollbar.setRange(0, 200)
+                transcript.scroll_to_bottom()
+                transcript.notify_content_changed()
+                scrollbar.setMaximum(210)
+                if drag:
+                    scrollbar.setSliderDown(True)
+                else:
+                    scrollbar.triggerAction(scrollbar.SliderAction.SliderSingleStepSub)
+                position = scrollbar.value()
+                self.assertFalse(transcript.auto_follow_enabled)
+
+                scrollbar.setMaximum(280)
+                transcript.notify_content_changed()
+                QTest.qWait(80)
+                self.assertEqual(scrollbar.value(), position)
+                scrollbar.setSliderDown(False)
+                scrollbar.setValue(scrollbar.maximum())
+                self.assertTrue(transcript.auto_follow_enabled)
 
     def test_transcript_jump_button_appears_when_autofollow_is_off_and_scrolls_to_latest(self):
         self.window.show()

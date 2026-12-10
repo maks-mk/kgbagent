@@ -234,6 +234,86 @@ class TranscriptHistoryTests(unittest.TestCase):
                     if width == 280:
                         self.assertIn("…", card.action_label.text())
 
+    def test_streaming_new_paragraphs_does_not_overshoot_their_final_height(self):
+        from PySide6.QtTest import QTest
+
+        widget = ChatTranscriptWidget()
+        self.addCleanup(widget.deleteLater)
+        self.addCleanup(widget.close)
+        widget.setStyleSheet(build_stylesheet())
+        widget.resize(520, 330)
+        widget.show()
+        turn = widget.start_turn("Stream a response")
+        markdown = "\n\n".join(f"Paragraph {i}." for i in range(14))
+        turn.set_assistant_markdown(markdown)
+        QTest.qWait(100)
+        scrollbar = widget.scroll.verticalScrollBar()
+        self.assertGreater(scrollbar.maximum(), 0)
+        ranges = [scrollbar.maximum()]
+        scrollbar.rangeChanged.connect(lambda _, maximum: ranges.append(maximum))
+
+        for chunk in ("\n\nA short paragraph.", "\n\nA longer paragraph " + "with wrapping " * 12):
+            markdown += chunk
+            turn.set_assistant_markdown(markdown)
+            widget.notify_content_changed()
+            QTest.qWait(100)
+
+        self.assertGreater(ranges[-1], ranges[0])
+        self.assertEqual(ranges, sorted(ranges))
+        short, wrapped = turn.assistant_segments[-1].parts_widgets[-2:]
+        self.assertGreater(wrapped.height(), short.height())
+        self.assertGreaterEqual(wrapped.viewport().height(), wrapped.document().size().height())
+
+    def test_wrapped_answer_grows_without_laying_out_an_empty_document(self):
+        from PySide6.QtTest import QTest
+        from ui.widgets.foundation import AutoTextBrowser
+
+        body = AutoTextBrowser()
+        self.addCleanup(body.deleteLater)
+        self.addCleanup(body.close)
+        body.resize(320, 100)
+        body.show()
+        text = "**Result** from `report.py` with several wrapped words. " * 4
+        body.setMarkdown(text)
+        QTest.qWait(50)
+        layout = body.document().documentLayout()
+        before = layout.documentSize().height()
+        heights = []
+        layout.documentSizeChanged.connect(lambda size: heights.append(size.height()))
+
+        body.setMarkdown(text + "More words to wrap. " * 8)
+        QTest.qWait(50)
+        self.assertGreater(layout.documentSize().height(), before)
+        self.assertTrue(heights)
+        self.assertGreaterEqual(min(heights), before)
+
+    def test_finishing_long_answer_settles_work_header_and_scrollbar_together(self):
+        from PySide6.QtTest import QTest
+
+        view = ChatTranscriptWidget()
+        self.addCleanup(view.deleteLater)
+        self.addCleanup(view.close)
+        view.resize(520, 360)
+        view.show()
+        turn = view.start_turn("Question")
+        turn.set_status("Working...")
+        turn.add_assistant_message("Work detail. " * 90)
+        final = turn.add_assistant_message("Final answer. " * 120)
+        view.notify_content_changed(force=True)
+        QTest.qWait(100)
+        bar = view.scroll.verticalScrollBar()
+        old_maximum = bar.maximum()
+
+        turn.complete("2s  In: 20  Out: 40", duration=2)
+        view.notify_turn_finished(turn)
+        final_y = final.mapTo(view.scroll.viewport(), final.rect().topLeft()).y()
+        maximum = bar.maximum()
+        self.assertLess(maximum, old_maximum)
+        self.assertEqual(bar.value(), maximum)
+        QTest.qWait(100)
+        self.assertEqual(bar.maximum(), maximum)
+        self.assertEqual(final.mapTo(view.scroll.viewport(), final.rect().topLeft()).y(), final_y)
+
     def test_pending_follow_is_cancelled_when_loading_older_history(self):
         from PySide6.QtTest import QTest
 
@@ -247,9 +327,10 @@ class TranscriptHistoryTests(unittest.TestCase):
                 ]} for i in range(45)
             ]})
             QTest.qWait(200)
-            widget.scroll.verticalScrollBar().setValue(0)
-            widget.queue_scroll_to_bottom(force=True)
-            widget._schedule_follow_up_scroll(force=True)
+            scrollbar = widget.scroll.verticalScrollBar()
+            widget.notify_content_changed()
+            scrollbar.setMaximum(scrollbar.maximum() + 120)
+            self.assertLess(scrollbar.value(), scrollbar.maximum())
             anchor = widget.layout.itemAt(1).widget()
             before = anchor.mapTo(widget.scroll.viewport(), anchor.rect().topLeft()).y()
             widget.load_older_turns()
@@ -267,8 +348,8 @@ class TranscriptHistoryTests(unittest.TestCase):
         from shiboken6 import isValid
 
         widget = ChatTranscriptWidget()
-        widget.queue_scroll_to_bottom(force=True)
-        widget._schedule_follow_up_scroll(force=True)
+        widget.notify_content_changed()
+        widget.scroll.verticalScrollBar().setMaximum(120)
         widget.deleteLater()
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         self.assertFalse(isValid(widget))

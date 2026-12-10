@@ -466,11 +466,12 @@ def _is_monospace_format(char_format: QTextCharFormat) -> bool:
 
 
 class AutoTextBrowser(CopySafeTextMixin, QTextBrowser):
+    _MIN_HEIGHT = 28
+
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._height_sync_pending = False
         self._last_markdown = ""
-        self._last_height = 0
         self.setFrameShape(QFrame.NoFrame)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -480,16 +481,26 @@ class AutoTextBrowser(CopySafeTextMixin, QTextBrowser):
         self.setUndoRedoEnabled(False)
         self.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.LinksAccessibleByMouse)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        # A new paragraph participates in layout before its document has a wrap width.
+        self.setFixedHeight(self._MIN_HEIGHT)
         self.document().setDocumentMargin(0)
         self.document().documentLayout().documentSizeChanged.connect(self._queue_height_sync)
 
     def setMarkdown(self, markdown: str) -> None:  # type: ignore[override]
         if markdown == self._last_markdown:
             return
+        document = self.document()
+        layout_enabled = document.isLayoutEnabled()
+        # The Markdown importer clears the document before filling it again.
+        # Publish one layout for the finished text, including our character formats.
+        document.setLayoutEnabled(False)
+        try:
+            super().setMarkdown(normalize_simple_latex_inline(markdown))
+            self._normalize_inline_code_font_size()
+            self._highlight_filenames()
+        finally:
+            document.setLayoutEnabled(layout_enabled)
         self._last_markdown = markdown
-        super().setMarkdown(normalize_simple_latex_inline(markdown))
-        self._normalize_inline_code_font_size()
-        self._highlight_filenames()
         self._queue_height_sync()
 
     def _highlight_filenames(self) -> None:
@@ -568,38 +579,25 @@ class AutoTextBrowser(CopySafeTextMixin, QTextBrowser):
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
-        self._queue_height_sync()
+        if event.size().width() != event.oldSize().width():
+            self._queue_height_sync()
 
     def _queue_height_sync(self, *_args) -> None:
         if self._height_sync_pending:
             return
         self._height_sync_pending = True
-        QTimer.singleShot(0, self._sync_height)
+        QTimer.singleShot(0, self, self._sync_height)
 
     def _sync_height(self) -> None:
         self._height_sync_pending = False
-        try:
-            document = self.document()
-            layout = document.documentLayout() if document is not None else None
-            if layout is None:
-                return
-            doc_height = int(layout.documentSize().height())
-        except RuntimeError:
-            # A queued resize sync can fire after the Qt object was already deleted.
-            return
-        target_height = max(28, doc_height + 8)
+        doc_height = int(self.document().documentLayout().documentSize().height())
+        target_height = max(self._MIN_HEIGHT, doc_height + 8)
         max_auto_height = self.property("maxAutoHeight")
         if isinstance(max_auto_height, int) and max_auto_height > 0:
             target_height = min(target_height, max_auto_height)
             self.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded if doc_height + 8 > max_auto_height else Qt.ScrollBarAlwaysOff)
-        if target_height == self._last_height:
-            return
-        self._last_height = target_height
-        try:
+        if target_height != self.minimumHeight():
             self.setFixedHeight(target_height)
-            self.updateGeometry()
-        except RuntimeError:
-            return
 
 
 class ElidedLabel(QLabel):

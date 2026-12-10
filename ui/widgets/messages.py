@@ -7,7 +7,7 @@ from PySide6.QtCore import QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QFontMetrics, QIcon, QLinearGradient, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSizePolicy, QToolButton, QVBoxLayout, QWidget
 
-from core.text_utils import build_tool_ui_labels, has_visible_text, split_markdown_segments
+from core.text_utils import MarkdownSegment, build_tool_ui_labels, has_visible_text, split_markdown_segments
 from ui.theme import ACCENT, TEXT_WARNING, CONTEXT_INDICATOR_GRAY, TEXT_ERROR, TEXT_SUCCESS, TEXT_MUTED, TEXT_PRIMARY, STATUS_WAITING_TEXT
 from .attachments import ImageAttachmentStripWidget
 from .foundation import (
@@ -29,6 +29,10 @@ _CODE_LIKE_RE = re.compile(
     r"|[{};]|=>|==|!=|:=|::|->|\w+\([^)]*\)"
 )
 _STREAMING_BLOCK_RE = re.compile(r"^(?:\s{4,}|\s*(?:[-+*]|\d+[.)])\s+|\s*>|\s*\|)")
+_PARTIAL_LIST_MARKER_RE = re.compile(r"\s*(?:[-+*]|\d+[.)]?)")
+_EMPTY_LIST_TAIL_RE = re.compile(
+    r" {0,3}(?!\*[ \t]+\*\*\Z)(?:[-+*]|[0-9]{1,9}[.)])(?:[ \t]+(?:\*{1,2}|_{1,2}))?"
+)
 
 class NoticeWidget(QFrame):
     def __init__(self, message: str, level: str = "info", parent: QWidget | None = None) -> None:
@@ -430,8 +434,9 @@ class AssistantMessageWidget(QFrame):
         self.setProperty("messageRole", "assistant")
         self.setFrameShape(QFrame.NoFrame)
         self._markdown = ""
+        self._streaming = False
         self._parts_source_text = ""
-        self._split_parts_cache: list[tuple[str, str, str]] = []
+        self._last_part_start = 0
         self._rendered_parts: list[tuple[str, str, str]] = []
         
         self._layout = QHBoxLayout(self)
@@ -443,6 +448,9 @@ class AssistantMessageWidget(QFrame):
         self.content_layout = QVBoxLayout(self.content_widget)
         self.content_layout.setContentsMargins(TRANSCRIPT_CONTENT_MARGIN, 6, TRANSCRIPT_CONTENT_MARGIN, 6)
         self.content_layout.setSpacing(8)
+        # The parent may keep its old height for a layout pass when the last
+        # block shrinks. Leave the excess space below the already rendered text.
+        self.content_layout.addStretch(1)
         self._layout.addWidget(self.content_widget, 1)
 
         self.parts_widgets = []
@@ -462,22 +470,15 @@ class AssistantMessageWidget(QFrame):
         return letters >= 8 and any(char in stripped for char in " .,!?;:—–-«»()")
 
     @classmethod
-    def _segment_to_part(cls, segment) -> tuple[str, str, str] | None:
-        if segment.kind == "code":
-            if not segment.closed and not segment.language:
-                if not segment.text.strip():
-                    # A bare streaming fence is ambiguous. Keep it invisible
-                    # until code arrives instead of flashing an empty code card.
-                    return ("markdown", "", "")
-                if cls._looks_like_plain_text_unclosed_fence(segment.text):
-                    # Some providers occasionally leak a bare fence before prose.
-                    # Dropping the fence is the only way to prevent Qt from still
-                    # interpreting this fallback as a code block.
-                    return ("markdown", segment.text, "")
-            return ("code", segment.text, segment.language)
-        if segment.text.strip():
-            return ("markdown", segment.text, "")
-        return None
+    def _code_part(cls, segment: MarkdownSegment) -> tuple[str, str, str]:
+        if not segment.closed and not segment.language:
+            if not segment.text.strip():
+                # Wait for content before showing an empty code card.
+                return ("markdown", "", "")
+            if cls._looks_like_plain_text_unclosed_fence(segment.text):
+                # Some providers leak a bare fence before ordinary prose.
+                return ("markdown", segment.text, "")
+        return ("code", segment.text, segment.language)
 
     @classmethod
     def _split_stable_markdown_blocks(cls, text: str) -> list[str]:
@@ -487,76 +488,51 @@ class AssistantMessageWidget(QFrame):
         chunks: list[str] = []
         pending: list[str] = []
         compound = False
-        lines = text.splitlines(keepends=True)
-        for index, line in enumerate(lines):
-            pending.append(line)
+        after_blank = False
+        for line in text.splitlines(keepends=True):
             stripped = line.rstrip("\r\n")
-            if stripped and _STREAMING_BLOCK_RE.match(stripped):
-                compound = True
-            if stripped:
-                continue
-
-            next_nonempty = ""
-            for following in lines[index + 1 :]:
-                candidate = following.rstrip("\r\n")
-                if candidate:
-                    next_nonempty = candidate
-                    break
-            if compound and next_nonempty and _STREAMING_BLOCK_RE.match(next_nonempty):
-                # A loose list, quote, table or indented block continues after
-                # the blank line. Keep that compound construct in one document.
-                continue
-            chunks.append("".join(pending))
-            pending.clear()
-            compound = False
+            block_marker = _STREAMING_BLOCK_RE.match(stripped)
+            if stripped and after_blank:
+                # A last token such as "2" can still become the next "2. " list item.
+                partial_marker = line == stripped and _PARTIAL_LIST_MARKER_RE.fullmatch(stripped)
+                if not (compound and (block_marker or partial_marker)):
+                    chunks.append("".join(pending))
+                    pending.clear()
+                    compound = False
+            pending.append(line)
+            after_blank = not stripped
+            compound = compound or bool(block_marker)
         if pending:
             chunks.append("".join(pending))
         return chunks or [text]
 
-    @classmethod
-    def _split_markdown_parts(cls, markdown: str) -> list[tuple[str, str, str]]:
-        parts: list[tuple[str, str, str]] = []
-        for segment in split_markdown_segments(markdown):
-            if segment.kind == "markdown":
-                for block in cls._split_stable_markdown_blocks(segment.text):
-                    if block.strip() or not parts:
-                        parts.append(("markdown", block, ""))
-                continue
-            part = cls._segment_to_part(segment)
-            if part is not None or not parts:
-                parts.append(part or ("markdown", segment.text, ""))
-        return parts
-
-    @classmethod
-    def has_renderable_content(cls, markdown: str) -> bool:
+    @staticmethod
+    def has_renderable_content(markdown: str) -> bool:
         text = str(markdown or "").strip()
-        if not has_visible_text(text):
-            return False
-        return any(has_visible_text(part_text) for _kind, part_text, _language in cls._split_markdown_parts(text))
+        if "```" not in text and "~~~" not in text:
+            return has_visible_text(text)
+        return any(has_visible_text(segment.text) for segment in split_markdown_segments(text))
 
     def _split_markdown_parts_incremental(self, markdown: str) -> list[tuple[str, str, str]]:
-        previous_text = self._parts_source_text
-        previous_parts = self._split_parts_cache
-        if not previous_text or not previous_parts or not markdown.startswith(previous_text):
-            parts = self._split_markdown_parts(markdown)
-            self._parts_source_text = markdown
-            self._split_parts_cache = parts
-            return parts
+        offset = 0
+        parts: list[tuple[str, str, str]] = []
+        if self._parts_source_text and markdown.startswith(self._parts_source_text):
+            offset = self._last_part_start
+            parts = self._rendered_parts[:-1]
 
-        suffix = markdown[len(previous_text):]
-        if not suffix:
-            return previous_parts
-
-        tail_start = max(0, len(previous_text) - len(previous_parts[-1][1]))
-        if previous_parts[-1][0] == "code":
-            fence_start = max(previous_text.rfind("```"), previous_text.rfind("~~~"))
-            if fence_start >= 0:
-                tail_start = fence_start
-        stable_parts = previous_parts[:-1]
-        tail_parts = self._split_markdown_parts(markdown[tail_start:])
-        parts = [*stable_parts, *tail_parts]
+        for segment in split_markdown_segments(markdown[offset:]):
+            if segment.kind == "code":
+                # The source span includes both fences, even if the displayed part is prose.
+                self._last_part_start = offset
+                parts.append(self._code_part(segment))
+                offset += len(segment.raw)
+            else:
+                for block in self._split_stable_markdown_blocks(segment.text):
+                    if block.strip() or not parts:
+                        self._last_part_start = offset
+                        parts.append(("markdown", block, ""))
+                    offset += len(block)
         self._parts_source_text = markdown
-        self._split_parts_cache = parts
         return parts
 
     def _make_part_widget(self, kind: str) -> QWidget:
@@ -576,6 +552,7 @@ class AssistantMessageWidget(QFrame):
         old_widget = self.parts_widgets[index]
         widget = self._make_part_widget(kind)
         self.content_layout.insertWidget(index, widget)
+        old_widget.hide()
         self.content_layout.removeWidget(old_widget)
         old_widget.deleteLater()
         self.parts_widgets[index] = widget
@@ -585,14 +562,24 @@ class AssistantMessageWidget(QFrame):
         if markdown == self._markdown:
             return
         self._markdown = markdown
-        text = markdown.strip()
+        self._render_content()
+
+    def _render_content(self) -> None:
+        text = self._markdown.strip()
+        if self._streaming:
+            # Qt can turn a partial "- *" into two empty list rows.
+            line_start = text.rfind("\n") + 1
+            if _EMPTY_LIST_TAIL_RE.fullmatch(text, line_start) and split_markdown_segments(text)[-1].kind == "markdown":
+                text = text[:line_start].rstrip()
+        if text == self._parts_source_text:
+            return
 
         if text:
             parts = self._split_markdown_parts_incremental(text)
         else:
             parts = []
             self._parts_source_text = ""
-            self._split_parts_cache = []
+            self._last_part_start = 0
 
         while len(self.parts_widgets) < len(parts):
             idx = len(self.parts_widgets)
@@ -602,6 +589,7 @@ class AssistantMessageWidget(QFrame):
 
         while len(self.parts_widgets) > len(parts):
             w = self.parts_widgets.pop()
+            w.hide()
             self.content_layout.removeWidget(w)
             w.deleteLater()
 
@@ -631,9 +619,9 @@ class AssistantMessageWidget(QFrame):
         self.set_content(markdown)
 
     def set_streaming(self, active: bool) -> None:
-        # Kept as a compatibility hook for the streaming pipeline. Streaming is
-        # already visible from the growing message; no extra cursor is rendered.
-        _ = active
+        if self._streaming != active:
+            self._streaming = active
+            self._render_content()
 
     def markdown(self) -> str:
         return self._markdown

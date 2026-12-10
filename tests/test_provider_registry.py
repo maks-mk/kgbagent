@@ -266,25 +266,34 @@ class ProviderRegistryTests(unittest.TestCase):
         # has no effort levels.
         self.assertIsNone(registry.match("https://api.minimaxi.com/v1", "minimax-m2.5"))
 
-    def test_minimax_registry_uses_reasoning_effort_for_m3_1(self):
+    def test_minimax_registry_uses_reasoning_effort_for_m3_1_and_m4(self):
         registry = ProviderRegistry.from_path(Path(__file__).parents[1] / "provider_registry.json")
 
-        for model in ("minimax-m3.1", "MiniMax-M3.1-Flash-Preview"):
-            with self.subTest(model=model):
-                config = registry.match("https://api.minimaxi.com/v1", model)
+        cases = (
+            ("https://api.minimaxi.com/v1", "minimax-m3.1"),
+            ("https://api.minimaxi.com/v1", "MiniMax-M3.1-Flash-Preview"),
+            ("https://api.minimaxi.com/v1", "MiniMax-M4"),
+            ("https://api.minimax.io/v1", "minimax-m4"),
+        )
+        for base_url, model in cases:
+            with self.subTest(base_url=base_url, model=model):
+                config = registry.match(base_url, model)
                 self.assertEqual(config["id"], "minimax")
                 self.assertEqual(config["param"], "reasoning_effort")
 
-                # Every declared level is forwarded 1:1; thinking cannot be
-                # disabled on this endpoint, so "none" is intentionally unmapped.
-                for effort in ("low", "medium", "high", "xhigh", "max"):
+                for effort in ("minimal", "low", "medium", "high", "xhigh", "max"):
                     with self.subTest(effort=effort):
                         payload = {"model": model}
                         build_reasoning_kwargs(payload, config, effort)
-                        self.assertEqual(payload, {"model": model, "reasoning_effort": effort})
+                        expected = "low" if effort == "minimal" else effort
+                        self.assertEqual(payload, {"model": model, "reasoning_effort": expected})
 
+                # The API rejects disabling thinking; send no reasoning fields.
                 payload = {"model": model}
                 build_reasoning_kwargs(payload, config, "none")
+                self.assertEqual(payload, {"model": model})
+
+                build_reasoning_kwargs(payload, config, "high", enabled=False)
                 self.assertEqual(payload, {"model": model})
 
     def test_build_reasoning_kwargs_toggle_preserves_typed_values(self):

@@ -305,7 +305,7 @@ class RunStatusController:
                 has_final_answer=payload.get("has_final_answer", True),
                 message=payload.get("message", ""),
             )
-            self.window.transcript.notify_content_changed()
+            self.window.transcript.notify_turn_finished(self.window.current_turn)
         self.set_status_visual("Ready", success=True)
 
     def on_run_failed(self, payload: dict) -> None:
@@ -317,7 +317,7 @@ class RunStatusController:
         if payload.get("outcome") == "stopped" or payload.get("forced") or simple_stop:
             if turn is not None and not turn.finished:
                 turn.complete(outcome="stopped", duration=payload.get("duration"), message="" if simple_stop else message)
-                self.window.transcript.notify_content_changed()
+                self.window.transcript.notify_turn_finished(turn)
             self.set_status_visual("Ready", success=True)
             self.show_transient_status_message("Stopped")
             return
@@ -331,7 +331,7 @@ class RunStatusController:
             self.window._composer_state.restore_failed_request({**request, "message": message})
         elif turn is not None and not turn.finished:
             turn.complete(outcome="failed", duration=payload.get("duration"), message=message)
-            self.window.transcript.notify_content_changed()
+            self.window.transcript.notify_turn_finished(turn)
         else:
             self.window.transcript.add_global_notice(message, level="error")
         self.set_status_visual("Run failed", error=True)
