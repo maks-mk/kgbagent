@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QPush
 from shiboken6 import isValid
 
 from core.text_utils import build_tool_ui_labels, format_tool_display
+from core.tool_results import parse_tool_execution_result
 from ui.theme import ACCENT, ERROR_RED, FILENAME_BLUE, SUCCESS_GREEN, TEXT_MUTED
 from .foundation import (
     CodeBlockWidget,
@@ -46,6 +47,35 @@ TOOL_ROLE_ICONS = {
 
 def _strip_ansi_for_display(text: Any) -> str:
     return _ANSI_ESCAPE_RE.sub("", str(text or ""))
+
+
+def _file_diff_notice(content: str, summary: str) -> str:
+    """Group known partial-edit failures and keep other diagnostic text intact."""
+    explanation = re.sub(
+        r"(?ms)^(?:Diff:\n)?```diff[ \t]*\n.*?(?:^```[ \t]*$|\Z)",
+        "", content.replace("\r\n", "\n"), count=1,
+    ).strip()
+    result = parse_tool_execution_result(explanation or summary)
+    if result.error_type != "PARTIAL":
+        return result.message
+
+    headline, _, body = result.message.partition("\n")
+    status = re.fullmatch(r"File updated\. (\d+/\d+ edits matched)\. Fix and retry only (.+)\.", headline)
+    if not status:
+        return result.message
+    count_text, skipped_indices = status.groups()
+
+    failures, _, warnings = body.partition("\n\n")
+    steps = re.findall(r"^Edit (\d+): (.+)$", failures, re.MULTILINE)
+    indices = ", ".join(f"#{index}" for index, _ in steps)
+    if indices != skipped_indices or len(steps) != len(failures.splitlines()):
+        return result.message
+
+    by_reason: dict[str, list[str]] = {}
+    for index, reason in steps:
+        by_reason.setdefault(reason, []).append(f"#{index}")
+    skipped = "\n".join(f"Skipped {', '.join(numbers)} — {reason}" for reason, numbers in by_reason.items())
+    return f"{count_text} · {skipped}\n{warnings.strip()}".rstrip()
 
 
 _ESCAPED_WHITESPACE_RE = re.compile(r"\\r\\n|\\r|\\n|\\t")
@@ -401,6 +431,8 @@ class ToolCardWidget(QFrame):
             return str(payload.get("display", "") or normalized_name or "MCP")
         role = "read_images" if normalized_name == "read_images" else cls._tool_role(name)
         is_error = bool(payload.get("is_error", False))
+        if role == "edit" and is_error and str(payload.get("content", "")).startswith("ERROR[PARTIAL]:"):
+            return "Partially edited"
         action_titles = {
             "write": "Writing",
             "edit": "Editing",
@@ -782,7 +814,7 @@ class ToolCardWidget(QFrame):
             return
         _sync_plain_text_height(self.args_view, min_lines=6, max_lines=10, extra_padding=14)
 
-    def _uses_diff_only_output(self) -> bool:
+    def _has_file_diff(self) -> bool:
         return self._tool_role(self.payload.get("name", "")) in {"write", "edit"} and bool(self.payload.get("diff", ""))
 
     def _diff_expanded_by_default(self) -> bool:
@@ -824,7 +856,13 @@ class ToolCardWidget(QFrame):
         self._apply_payload_visual_state(merged_payload, finished=True)
         normalized_args = self._normalize_args(self.payload.get("args", {}))
         is_error = bool(self.payload.get("is_error", False))
-        self._set_inline_output(self.payload.get("content", ""), self.payload.get("summary", ""))
+        content = self.payload.get("content", "")
+        summary = self.payload.get("summary", "")
+        notice = ""
+        if self._has_file_diff() and is_error:
+            notice = _file_diff_notice(str(content or ""), str(summary or ""))
+        else:
+            self._set_inline_output(content, summary)
 
         duration = self.payload.get("duration")
         duration_text = self._format_duration(duration)
@@ -848,12 +886,14 @@ class ToolCardWidget(QFrame):
             return
 
         diff_text = self.payload.get("diff", "")
+        source_path = str(normalized_args.get("path") or "")
         if diff_text and self.diff_section is None:
             diff_expanded = self._diff_expanded_by_default()
             diff_widget = DiffBlockWidget(
                 diff_text,
-                source_path=str(normalized_args.get("path", "") or ""),
+                source_path=source_path,
                 parent=self,
+                notice=notice,
             )
             self.diff_section = CollapsibleSection(
                 "Edited file",
@@ -869,12 +909,13 @@ class ToolCardWidget(QFrame):
             self.layout().addWidget(self.diff_section)
         elif diff_text and self.diff_section is not None:
             if isinstance(self.diff_section.content, DiffBlockWidget):
-                self.diff_section.content.set_diff(diff_text, source_path=str(normalized_args.get("path", "") or ""))
+                self.diff_section.content.set_diff(diff_text, source_path=source_path, notice=notice)
             elif isinstance(self.diff_section.content, CodeBlockWidget):
-                self.diff_section.content.set_code(diff_text, "diff")
+                self.diff_section.content.title_label.setTextFormat(Qt.PlainText)
+                self.diff_section.content.set_code(diff_text, "diff", title=notice)
 
         if not self._is_cli_exec:
-            if self._uses_diff_only_output():
+            if self._has_file_diff():
                 diff_expanded = self._diff_expanded_by_default()
                 self.tool_button.setChecked(diff_expanded)
                 self._set_args_expanded(diff_expanded)
@@ -885,22 +926,17 @@ class ToolCardWidget(QFrame):
     def _set_args_expanded(self, expanded: bool) -> None:
         if self._is_cli_exec:
             return
-        if self._uses_diff_only_output():
-            self._args_expanded = expanded
-            self.tool_button.setIcon(
-                _fa_icon("fa5s.chevron-down" if expanded else "fa5s.chevron-right", color=TEXT_MUTED, size=8)
-            )
-            self.args_container.setVisible(False)
-            if self.diff_section is not None:
-                self.diff_section.set_expanded(expanded)
-            return
         self._args_expanded = expanded
         self.tool_button.setIcon(
             _fa_icon("fa5s.chevron-down" if expanded else "fa5s.chevron-right", color=TEXT_MUTED, size=8)
         )
-        if expanded:
+        file_diff = self.diff_section is not None and self._has_file_diff()
+        if self.diff_section is not None:
+            self.diff_section.set_expanded(expanded and file_diff)
+        show_output = expanded and not file_diff
+        if show_output:
             self._ensure_args_view()
-        self.args_container.setVisible(expanded)
+        self.args_container.setVisible(show_output)
 
     def _set_cli_expanded(self, expanded: bool) -> None:
         if not self._is_cli_exec:

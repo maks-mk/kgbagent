@@ -35,9 +35,11 @@ from ui.theme import (
 from core.text_utils import find_filename_spans, normalize_simple_latex_inline
 
 DIFF_HUNK_HEADER_RE = re.compile(r"^@@ -(?P<old>\d+)(?:,\d+)? \+(?P<new>\d+)(?:,\d+)? @@")
+DIFF_NO_NEWLINE_MARKER = r"\ No newline at end of file"
 RENDERED_DIFF_LINE_RE = re.compile(r"^\s*\d*\s+\d*\s(?P<marker>[+\- ])\s")
 # Keep the transcript/composer column comfortably readable on wide displays.
 TRANSCRIPT_MAX_WIDTH = 803
+TRANSCRIPT_CONTENT_MARGIN = 14
 USER_MESSAGE_COLLAPSE_CHAR_LIMIT = 420
 USER_MESSAGE_COLLAPSE_LINE_LIMIT = 8
 COMPOSER_MENTION_MAX_ITEMS = 50
@@ -356,13 +358,17 @@ def _render_diff_with_line_numbers(diff_text: str) -> tuple[str, int, int]:
     removed = 0
     old_line: int | None = None
     new_line: int | None = None
+    eof_markers: set[str] = set()
 
-    for raw_line in lines:
-        line = raw_line.rstrip("\n")
+    for index, line in enumerate(lines):
         hunk_match = DIFF_HUNK_HEADER_RE.match(line)
         if hunk_match:
             old_line = int(hunk_match.group("old"))
             new_line = int(hunk_match.group("new"))
+            continue
+        if line == DIFF_NO_NEWLINE_MARKER:
+            if index:
+                eof_markers.add(lines[index - 1][:1])
             continue
 
         first_char = line[:1]
@@ -374,7 +380,6 @@ def _render_diff_with_line_numbers(diff_text: str) -> tuple[str, int, int]:
             or line.startswith("index ")
             or line.startswith("--- ")
             or line.startswith("+++ ")
-            or line.startswith("\\ No newline")
         )
 
         if is_meta:
@@ -416,6 +421,14 @@ def _render_diff_with_line_numbers(diff_text: str) -> tuple[str, int, int]:
             old_line += 1
         if new_line is not None:
             new_line += 1
+
+    # Context applies to both versions. A zero line number means the file was empty.
+    if eof_markers == {"-"} and (new_line or added):
+        rendered_lines.append("Final newline added")
+    elif eof_markers == {"+"} and (old_line or removed):
+        rendered_lines.append("Final newline removed")
+    if not rendered_lines:
+        rendered_lines = [line for line in lines if line != DIFF_NO_NEWLINE_MARKER]
 
     return "\n".join(rendered_lines), added, removed
 
@@ -837,7 +850,9 @@ class CodeBlockWidget(QWidget):
 
 
 class DiffBlockWidget(QFrame):
-    def __init__(self, diff_text: str, source_path: str = "", parent: QWidget | None = None) -> None:
+    def __init__(
+        self, diff_text: str, source_path: str = "", parent: QWidget | None = None, *, notice: str = "",
+    ) -> None:
         super().__init__(parent)
         self.setObjectName("DiffPanel")
         self.setFrameShape(QFrame.NoFrame)
@@ -858,6 +873,13 @@ class DiffBlockWidget(QFrame):
         self.path_label.setObjectName("DiffHeaderPath")
         self.path_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
         header_row.addWidget(self.path_label, 1)
+
+        self.notice_label = QLabel(self.header_row)
+        self.notice_label.setObjectName("DiffNotice")
+        self.notice_label.setTextFormat(Qt.PlainText)
+        self.notice_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.notice_label.setWordWrap(True)
+        header_row.addWidget(self.notice_label, 1)
 
         self.added_label = QLabel("+0", self.header_row)
         self.added_label.setObjectName("DiffStatAdded")
@@ -887,17 +909,20 @@ class DiffBlockWidget(QFrame):
         self.highlighter = CodeHighlighter(self.editor.document(), "diff")
         layout.addWidget(self.editor)
 
-        self.set_diff(diff_text, source_path=source_path)
+        self.set_diff(diff_text, source_path=source_path, notice=notice)
 
-    def set_diff(self, diff_text: str, source_path: str = "") -> None:
+    def set_diff(self, diff_text: str, source_path: str = "", *, notice: str = "") -> None:
         self._raw_diff = str(diff_text or "")
         rendered, added, removed = _render_diff_with_line_numbers(self._raw_diff)
         self.path_label.setText(_extract_diff_path(self._raw_diff, source_path))
         self.added_label.setText(f"+{added}")
         self.removed_label.setText(f"-{removed}")
-        display_text = rendered if rendered else self._raw_diff
-        if self.editor.toPlainText() != display_text:
-            self.editor.setPlainText(display_text)
+        self.notice_label.setText(notice)
+        self.notice_label.setVisible(bool(notice))
+        for label in (self.path_label, self.added_label, self.removed_label):
+            label.setVisible(not notice)
+        if self.editor.toPlainText() != rendered:
+            self.editor.setPlainText(rendered)
         self.editor.setExtraSelections(_build_full_width_diff_selections(self.editor))
         _sync_plain_text_height(self.editor, min_lines=3, max_lines=22, extra_padding=16)
 
@@ -912,14 +937,18 @@ class DiffBlockWidget(QFrame):
         self.copy_button.setIcon(_fa_icon("fa5s.copy", color=TEXT_MUTED, size=13))
 
 
-class _ElidingHeaderButton(QPushButton):
-    """Keep the trailing statistics visible when the header is narrow."""
+class ElidingHeaderButton(QPushButton):
+    """Keep adjacent controls visible when the header is narrow."""
 
     def __init__(self, title: str, parent: QWidget) -> None:
-        super().__init__(title, parent)
+        super().__init__(parent)
         self.setMinimumWidth(1)
         self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
-        self.setToolTip(title)
+        self.setText(title)
+
+    def setText(self, text: str) -> None:
+        super().setText(text)
+        self.setToolTip(text)
 
     def paintEvent(self, event) -> None:
         overflow = self.sizeHint().width() - self.width()
@@ -953,8 +982,7 @@ class CollapsibleSection(QFrame):
         self.setFrameShape(QFrame.NoFrame)
         self.setAttribute(Qt.WA_StyledBackground, True)
         self._toggle_glyph = "chevron" if chevron else "caret"
-        button_type = QPushButton if header_detail is None else _ElidingHeaderButton
-        self.toggle_button = button_type(title, self)
+        self.toggle_button = ElidingHeaderButton(title, self)
         self.toggle_button.setObjectName("ToolExpandableToggle")
         self.toggle_button.setCheckable(True)
         self.toggle_button.setChecked(expanded)

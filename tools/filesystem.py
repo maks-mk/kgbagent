@@ -34,7 +34,11 @@ class FilesystemBackend(Protocol):
     def read_file(self, path: str, offset: int = 0, limit: int = 2000, show_line_numbers: bool = False, *, skill: str | None = None) -> str: ...
     def read_files(self, requests: list[dict[str, Any]], limit: int = 2000) -> str: ...
     def write_file(self, path: str, content: str) -> str: ...
-    def edit_file(self, path: str, old_string: str | None = None, new_string: str | None = None, *, replace_all: bool = False, match_mode: str = "exact", edits: list[dict[str, Any]] | None = None) -> str: ...
+    def edit_file(
+        self, path: str, old_string: str | None = None, new_string: str | None = None, *,
+        replace_all: bool = False, match_mode: str = "exact", edits: list[dict[str, Any]] | None = None,
+        on_mismatch: str = "abort",
+    ) -> str: ...
     def list_files(self, path: str = ".", include_hidden: bool = False) -> str: ...
     def delete_file(self, path: str) -> str: ...
     def delete_directory(self, path: str, recursive: bool = False) -> str: ...
@@ -215,7 +219,11 @@ class EditFileInput(BaseModel):
     )
     edits: list[FileEdit] | None = Field(
         default=None, min_length=1, max_length=20,
-        description="1-20 ordered replacements in this file, each seeing the preceding edits. Use instead of top-level old_string/new_string/replace_all/match_mode. All must validate before one write.",
+        description="1-20 replacements in one file. Each sees the text produced by earlier matches. Put old_string/new_string/replace_all/match_mode inside each edit.",
+    )
+    on_mismatch: Literal["abort", "skip"] = Field(
+        default="abort",
+        description="Batch only. 'abort' requires every edit to match. For independent edits, 'skip' continues past mismatches and reports their 1-based indices. Malformed edits or invalid final JSON abort either mode.",
     )
 
     @model_validator(mode="before")
@@ -398,9 +406,10 @@ def edit_file_tool(
     to: str | None = None,
     match_mode: str = "exact",
     edits: list[FileEdit] | None = None,
+    on_mismatch: str = "abort",
     **kwargs: Any,
 ) -> str:
-    """Replace exact text in one file; ordered edits validate together before a single write."""
+    """Replace text in one file. Ordered batches are atomic by default."""
     resolved_path = _resolve_payload_path(
         {"path": path, "file_path": file_path, "filepath": filepath, **kwargs}
     )
@@ -430,7 +439,12 @@ def edit_file_tool(
         if old_string is not None or supplied_new is not None or replace_all or match_mode != "exact":
             return format_error(ErrorType.VALIDATION, "Do not mix edits with top-level old_string/new_string/replace_all/match_mode.")
         operations = [item.model_dump() if isinstance(item, BaseModel) else item for item in edits]
-        return _get_synced_backend().edit_file(resolved_path, edits=operations)
+        backend = _get_synced_backend()
+        if on_mismatch != "abort":
+            return backend.edit_file(resolved_path, edits=operations, on_mismatch=on_mismatch)
+        return backend.edit_file(resolved_path, edits=operations)
+    if on_mismatch != "abort":
+        return format_error(ErrorType.VALIDATION, "on_mismatch='skip' requires an edits batch.")
     if old_string is None or not str(old_string).strip():
         return format_error(
             ErrorType.VALIDATION,

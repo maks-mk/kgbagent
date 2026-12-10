@@ -80,7 +80,7 @@ MAX_LOOPS=50
 # TOOL_LOOP_LIMIT_MUTATING=5
 # TOOL_LOOP_LIMIT_READONLY=12
 # TOOL_LOOP_WINDOW=50
-# Путь к системному промпту (относительно корня проекта)
+# Путь к файлу с ролью и предпочтениями относительно корня проекта, например prompt_dev.txt
 PROMPT_PATH=prompt.txt
 # Backing store for durable graph checkpoints: sqlite | memory
 CHECKPOINT_BACKEND=sqlite

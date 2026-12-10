@@ -1645,6 +1645,12 @@ def build_stylesheet() -> str:
         font-weight: 500;
     }}
 
+    QLabel#DiffNotice {{
+        background: transparent;
+        color: {TEXT_SUBTITLE};
+        font-size: 9pt;
+    }}
+
     QLabel#DiffStatAdded {{
         background: transparent;
         color: {DIFF_ADDED_TEXT};
@@ -2190,6 +2196,11 @@ def build_stylesheet() -> str:
     QPushButton#ToolCallButton:checked {{
         background: transparent;
         color: {STATUS_REVIEW_TEXT};
+        border: none;
+    }}
+
+    QFrame#ToolGroupGuide {{
+        background: {BORDER};
         border: none;
     }}
 

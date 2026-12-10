@@ -47,7 +47,7 @@ The project does not try to compete with AI IDEs by feature count and does not t
 - Exit-code-neutral commands: `grep`, `rg`, `vulture`, `pytest`, `diff`, etc. with a non-zero exit code are not marked as errors — the output is returned with an `Exit Code: N` prefix
 - Stream-interruption recovery with error classification (`rate_limit` / `timeout` / `server_error` / `network`) and exponential backoff with jitter before auto-continue
 - Tools: filesystem (including `download_file`), shell, Tavily web search/fetch, MCP
-- Batch file operations: `read_file` reads up to 8 files or ranges per call, `edit_file` applies up to 20 sequential replacements in one file
+- Batch file operations: `read_file` reads up to 8 files or ranges per call, `edit_file` applies up to 20 sequential replacements in one file. Batches are atomic by default. For independent edits, `on_mismatch="skip"` saves the matches and reports the skipped edit numbers for retry.
 - Approval pauses before mutating and destructive actions
 - Agent Skills support: extend agent capabilities via external instructions in the `skills/` folder (automatically indexed, loaded on demand)
 - Automatic context summarization for long sessions

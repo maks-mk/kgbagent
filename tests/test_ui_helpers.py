@@ -116,15 +116,13 @@ class UiHelperTests(unittest.TestCase):
         self.assertNotEqual(track_rule, on_rule)
 
     def test_empty_attachment_path_uses_placeholder_without_file_load(self):
-        with mock.patch("ui.widgets.attachments.QPixmap") as pixmap_cls:
-            placeholder = mock.Mock()
-            pixmap_cls.return_value = placeholder
+        with mock.patch("ui.widgets.image_preview.QImageReader") as image_reader:
+            chip = ImageAttachmentChipWidget({"path": ""}, thumb_size=40, removable=False)
+        self.addCleanup(chip.deleteLater)
 
-            result = ImageAttachmentChipWidget._load_pixmap({"path": ""}, 40)
-
-        pixmap_cls.assert_called_once_with(40, 40)
-        placeholder.fill.assert_called_once()
-        self.assertIs(result, placeholder)
+        image_reader.assert_not_called()
+        self.assertFalse(chip.thumb.icon().isNull())
+        self.assertIn("Image unavailable", chip.thumb.toolTip())
 
     def test_summary_progress_ring_updates_tooltip_from_payload(self):
         ring = SummaryProgressRing()

@@ -73,7 +73,7 @@
     "crawl_site": false,
     "safe_delete_directory": false,
     "write_file": true,
-    "read_skills": true,
+    "read_skills": false,
     "cli_exec": true,
     "read_images": true,
     "safe_delete_file": false

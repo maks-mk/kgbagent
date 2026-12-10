@@ -5,11 +5,11 @@ from typing import Any
 
 from PySide6.QtCore import QAbstractAnimation, QEasingCurve, QPropertyAnimation, QSize, Qt
 from PySide6.QtGui import QIcon
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from core.text_utils import read_file_request_paths
 from .attachments import ImageAttachmentStripWidget
-from .foundation import _fa_icon
+from .foundation import ElidingHeaderButton, TRANSCRIPT_CONTENT_MARGIN, _fa_icon
 from .tools import ToolCardWidget
 from ui.theme import TEXT_ERROR, TEXT_SUCCESS, TEXT_MUTED
 
@@ -44,7 +44,8 @@ class ToolGroupWidget(QFrame):
         self._animation_target_expanded = True
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 1, 0, 2)
+        content_margin = 0 if self._is_subgroup else TRANSCRIPT_CONTENT_MARGIN
+        layout.setContentsMargins(content_margin, 1, content_margin, 2)
         layout.setSpacing(2)
 
         self.header_row = QWidget(self)
@@ -53,14 +54,12 @@ class ToolGroupWidget(QFrame):
         header_layout.setContentsMargins(0, 0, 0, 0)
         header_layout.setSpacing(6)
 
-        self.header_btn = QPushButton(self)
+        self.header_btn = ElidingHeaderButton("", self.header_row)
         self.header_btn.setObjectName("ToolGroupHeaderButton")
         self.header_btn.setCheckable(True)
         self.header_btn.setFlat(True)
         self.header_btn.setChecked(True)
         self.header_btn.setCursor(Qt.PointingHandCursor)
-        self.header_btn.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
-        self.header_btn.setMinimumWidth(0)
         self.header_btn.setIconSize(QSize(9, 9))
         self.header_btn.setAccessibleName("Tool results group")
         self.header_btn.setAccessibleDescription("Expand or collapse the tool results for this turn")
@@ -94,9 +93,18 @@ class ToolGroupWidget(QFrame):
 
         self.container = QWidget(self)
         self.container.setObjectName("ToolGroupContainer")
-        self.inner = QVBoxLayout(self.container)
-        self.inner.setContentsMargins(10, 1, 0, 0)
-        self.inner.setSpacing(0)
+        body = QHBoxLayout(self.container)
+        body.setContentsMargins(5, 1, 0, 0)
+        body.setSpacing(18)
+        guide = QFrame(self.container)
+        guide.setObjectName("ToolGroupGuide")
+        guide.setFixedWidth(1)
+        body.addWidget(guide)
+
+        self.inner = QVBoxLayout()
+        self.inner.setContentsMargins(0, 0, 0, 0)
+        self.inner.setSpacing(4)
+        body.addLayout(self.inner, 1)
         layout.addWidget(self.container)
 
         self._container_animation = QPropertyAnimation(self.container, b"maximumHeight", self)

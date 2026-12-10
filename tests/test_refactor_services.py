@@ -1,6 +1,7 @@
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest import mock
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
@@ -8,8 +9,9 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, Tool
 from core import constants
 from core.config import AgentConfig
 from core.context_builder import ContextBuilder
+from core.nodes import AgentNodes
 from core.recovery_manager import RecoveryManager
-from core.runtime_prompt_policy import RuntimePromptContext, RuntimePromptPolicyBuilder
+from core.runtime_prompt_policy import DEFAULT_AGENT_ROLE, RuntimePromptContext, RuntimePromptPolicyBuilder
 from core.self_correction_engine import RepairPlan
 from core.tool_executor import ToolExecutor
 from core.tool_output_compressor import ToolOutputCompressor
@@ -159,9 +161,52 @@ class RefactorServicesTests(unittest.TestCase):
         self.assertIn("Local time:", joined)
         self.assertIn("date=", joined)
 
-    def test_prompt_file_controls_default_response_language(self):
-        prompt_text = (Path(__file__).resolve().parents[1] / "prompt.txt").read_text(encoding="utf-8")
-        self.assertIn("Respond in Russian unless the task explicitly requires another language.", prompt_text)
+    def test_optional_role_profile_and_language_rule_reach_agent_context(self):
+        custom = "You are an editor at {{cwd}}. Default to Italian."
+        cases = (
+            ("custom", custom.encode("utf-8-sig"), f"You are an editor at {Path.cwd()}. Default to Italian."),
+            ("missing", None, DEFAULT_AGENT_ROLE),
+            ("blank", b" \r\n\t", DEFAULT_AGENT_ROLE),
+            ("invalid-utf8", b"\xff", DEFAULT_AGENT_ROLE),
+        )
+        with TemporaryDirectory() as directory:
+            for name, contents, expected_role in cases:
+                with self.subTest(profile=name):
+                    path = Path(directory) / f"{name}.txt"
+                    if contents is not None:
+                        path.write_bytes(contents)
+                    nodes = AgentNodes(config=self._make_config(PROMPT_PATH=path), llm=mock.Mock(), tools=[])
+                    context = nodes._build_agent_context(
+                        [HumanMessage(content="Please answer in Spanish.")],
+                        summary="",
+                        current_task="",
+                        tools_available=False,
+                        active_tool_names=[],
+                        open_tool_issue=None,
+                    )
+                    prompt = "\n".join(str(msg.content) for msg in context if isinstance(msg, SystemMessage))
+                    self.assertTrue(prompt.startswith(expected_role))
+                    self.assertIn("Reply in the user's language by default.", prompt)
+                    self.assertIn("role profile's explicit language preference", prompt)
+                    self.assertIn("A language explicitly requested by the user takes precedence.", prompt)
+                    self.assertNotIn("Reply in Russian", prompt)
+
+    def test_runtime_only_adds_workspace_guidance_for_relevant_tools(self):
+        builder = RuntimePromptPolicyBuilder(config=self._make_config())
+        for names, can_read, can_edit, has_shell in (
+            ((), False, False, False),
+            (("fetch_content",), False, False, False),
+            (("read_file",), True, False, False),
+            (("edit_file",), False, True, False),
+            (("write_file",), False, True, False),
+            (("cli_exec",), True, True, True),
+        ):
+            with self.subTest(tools=names):
+                context = RuntimePromptContext(current_task="", tools_available=bool(names), active_tool_names=names)
+                prompt = "\n".join(str(msg.content) for msg in builder.build_messages(context))
+                self.assertEqual("read applicable project instructions" in prompt, can_read)
+                self.assertEqual("inspect existing changes" in prompt, can_edit)
+                self.assertEqual("before the first write" in prompt, has_shell)
 
     def test_context_builder_keeps_only_workspace_safety_overlay_for_tools(self):
         builder = ContextBuilder(
@@ -462,6 +507,9 @@ class RefactorServicesTests(unittest.TestCase):
             str(message.content) for message in context if isinstance(message, SystemMessage)
         )
         self.assertIn("chat mode", system_text)
+        self.assertIn("Reply in the user's language by default.", system_text)
+        self.assertIn("A language explicitly requested by the user takes precedence.", system_text)
+        self.assertNotIn("Respond in Russian", system_text)
         self.assertNotIn("Base prompt", system_text)
         self.assertNotIn("{{current_date}}", system_text)
 

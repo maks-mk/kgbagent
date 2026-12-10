@@ -2,6 +2,7 @@ import unittest
 
 from PySide6.QtWidgets import QApplication
 
+from ui.theme import build_stylesheet
 from ui.widgets.transcript import ChatTranscriptWidget, ConversationTurnWidget
 
 
@@ -171,6 +172,67 @@ class TranscriptHistoryTests(unittest.TestCase):
         finally:
             view.close()
             view.deleteLater()
+
+    def test_tool_group_aligns_with_assistant_content_before_and_after_restore(self):
+        view = ChatTranscriptWidget()
+        self.addCleanup(view.deleteLater)
+        self.addCleanup(view.close)
+        view.setStyleSheet(build_stylesheet())
+        view.resize(800, 480)
+        view.show()
+
+        preamble = "Checking the changes."
+        command = {
+            "tool_id": "check",
+            "name": "cli_exec",
+            "args": {"command": "git diff -- " + "nested/" * 80 + "file.py"},
+            "content": "Command finished.",
+        }
+        failed_command = {
+            "tool_id": "failed",
+            "name": "cli_exec",
+            "args": {"command": "git status"},
+            "content": "Command failed.",
+            "is_error": True,
+        }
+        turn = view.start_turn("Inspect")
+        turn.add_assistant_message(preamble)
+        turn.finish_tool(command)
+        turn.finish_tool(failed_command)
+
+        for restored in (False, True):
+            if restored:
+                blocks = [
+                    {"type": "assistant", "markdown": preamble},
+                    {"type": "tool", "payload": command},
+                    {"type": "tool", "payload": failed_command},
+                    {"type": "assistant", "markdown": "Done."},
+                ]
+                view.load_transcript({"turns": [{"user_text": "Inspect", "blocks": blocks}]})
+                turn = view.last_turn()
+                turn.tool_group.expand()
+                turn.work_section.set_expanded(True)
+
+            paragraph = turn.assistant_segments[0].parts_widgets[0]
+            group = turn.tool_group
+            header = group.header_btn
+            card = turn.tool_cards["check"]
+            for width in (800, 280):
+                with self.subTest(restored=restored, width=width):
+                    view.resize(width, 480)
+                    self.app.processEvents()
+                    self.assertTrue(card.isVisible())
+                    self.assertLessEqual(view.column.width(), view.scroll.viewport().width())
+                    left = paragraph.mapTo(turn, paragraph.rect().topLeft()).x()
+                    right = paragraph.mapTo(turn, paragraph.rect().topRight()).x()
+                    self.assertEqual(header.mapTo(turn, header.rect().topLeft()).x(), left)
+                    self.assertGreater(card.mapTo(turn, card.rect().topLeft()).x(), left)
+                    self.assertLessEqual(card.mapTo(turn, card.rect().topRight()).x(), right)
+                    error_count = group.error_count_label
+                    self.assertTrue(error_count.isVisible())
+                    self.assertLessEqual(error_count.mapTo(turn, error_count.rect().topRight()).x(), right)
+                    if width == 280:
+                        self.assertIn("…", card.action_label.text())
 
     def test_pending_follow_is_cancelled_when_loading_older_history(self):
         from PySide6.QtTest import QTest

@@ -6,8 +6,8 @@
 
 - `main.py` - GUI entrypoint: создает `QApplication` и открывает главное окно.
 - `agent.py` - программная сборка LangGraph-агента: компиляция графа, routing, tool binding и checkpointing. UI запускает этот runtime через `ui/runtime.py`; provider-адаптеры вынесены в `core/providers/`.
-- `prompt.txt` - общий системный промпт агента.
-- `prompt_dev.txt` - альтернативный dev/devops-промпт; для использования задайте `PROMPT_PATH=prompt_dev.txt` (автоматически к `prompt.txt` не добавляется).
+- `prompt.txt` - профиль по умолчанию с ролью помощника общего назначения.
+- `prompt_dev.txt` - профиль для разработки и DevOps с предпочтениями по инструментам и формату отчёта. Его выбирает `PROMPT_PATH=prompt_dev.txt`.
 - `mcp.json` - конфигурация MCP-серверов и overrides встроенных инструментов.
 - `codex_headers.json` - необязательные HTTP-заголовки OpenAI-compatible/Anthropic запросов (по умолчанию, используется секция `default_headers`); другой файл, например `headers.json`, задаётся через `HEADERS_FILE`.
 - `requirements.txt` - Python-зависимости.

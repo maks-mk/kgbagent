@@ -295,6 +295,12 @@
       "hosts": ["api-inference.modelscope.ai", "api-inference.modelscope.cn"],
       "rules": [
         {
+          "models": { "contains": ["qwen4"] },
+          "param": "reasoning_effort",
+          "values": { "minimal": "low", "low": "low", "medium": "high", "high": "high", "xhigh": "xhigh", "max": "xhigh" },
+          "notes": "ModelScope Qwen4 rule (e.g. Qwen4-35B-A3B). Qwen4 reasoning_effort accepts only off|low|high|xhigh; minimal normalized to low, medium normalized to high, max mapped to xhigh (top documented level). Must precede the generic fallback below."
+        },
+        {
           "param": "reasoning_effort",
           "values": { "minimal": "low", "low": "low", "medium": "medium", "high": "high", "xhigh": "high", "max": "high" },
           "notes": "ModelScope hosted inference. Uses top-level reasoning_effort for supported Qwen3.x and other thinking models."

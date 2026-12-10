@@ -306,11 +306,12 @@ class FilesystemManager:
     def edit_file(
         self, path: str, old_string: str | None = None, new_string: str | None = None,
         *, replace_all: bool = False, match_mode: str = "exact", edits: list[dict] | None = None,
+        on_mismatch: str = "abort",
     ) -> str:
         try:
             return self._truncate(edit_text_file(
                 self._resolve_path(path), path, old_string, new_string,
-                replace_all=replace_all, match_mode=match_mode, edits=edits,
+                replace_all=replace_all, match_mode=match_mode, edits=edits, on_mismatch=on_mismatch,
             ))
         except ValueError as exc:
             return format_error(ErrorType.VALIDATION, str(exc))

@@ -133,7 +133,8 @@ def test_indentation_rejects_unrepresentable_replacement(workspace):
     assert target.read_bytes() == original
 
 
-def test_batch_edits_are_ordered_and_write_once(workspace):
+@pytest.mark.parametrize("on_mismatch", ["abort", "skip"])
+def test_batch_edits_are_ordered_and_write_once(workspace, on_mismatch):
     target = workspace / "sample.txt"
     original = b"first\nsecond\n"
     target.write_bytes(original)
@@ -143,7 +144,7 @@ def test_batch_edits_are_ordered_and_write_once(workspace):
         {"old_string": "second\n", "new_string": ""},
     ]
     with mock.patch.object(editing, "atomic_write_text", wraps=atomic_write_text) as write:
-        result = editing.edit_text_file(target, "sample.txt", edits=operations)
+        result = editing.edit_text_file(target, "sample.txt", edits=operations, on_mismatch=on_mismatch)
     assert "3 replacement(s)" in result
     write.assert_called_once_with(target, "final\n", expected_content=original)
     assert target.read_bytes() == b"final\n"
@@ -166,6 +167,103 @@ def test_late_invalid_edit_writes_nothing(workspace, late_edit):
     assert target.read_bytes() == original
 
 
+def test_skip_commits_matches_on_both_sides_of_failure_and_retries_only_failed_edit(tools, workspace):
+    target = workspace / "sample.txt"
+    original = b"first\nmiddle\nlast\n"
+    target.write_bytes(original)
+    operations = [
+        {"old_string": "first", "new_string": "first checked"},
+        {"old_string": "stale", "new_string": "fixed"},
+        {"old_string": "last", "new_string": "end"},
+    ]
+    with mock.patch.object(editing, "atomic_write_text", wraps=atomic_write_text) as write:
+        result = tools.edit_file_tool.invoke({"path": "sample.txt", "edits": operations, "on_mismatch": "skip"})
+    write.assert_called_once_with(target, "first checked\nmiddle\nend\n", expected_content=original)
+    parsed = parse_tool_execution_result(result)
+    assert parsed.error_type == "PARTIAL" and not parsed.retryable
+    summary, diff = result.split("\n\nDiff:\n")
+    assert "2/3 edits matched. Fix and retry only #2." in summary
+    assert "Edit 2: No exact match" in summary
+    assert "+first checked" in diff and "+end" in diff and "fixed" not in diff
+    retry = tools.edit_file_tool.invoke({"path": "sample.txt", "edits": [dict(operations[1], old_string="middle")]})
+    assert retry.startswith("Success:")
+    assert target.read_bytes() == b"first checked\nfixed\nend\n"
+
+
+def test_atomic_failure_identifies_target_removed_by_an_earlier_edit(workspace):
+    target = workspace / "sample.txt"
+    target.write_bytes(b"alpha\n")
+    result = editing.edit_text_file(target, "sample.txt", edits=[
+        {"old_string": "alpha", "new_string": "beta"},
+        {"old_string": "alpha", "new_string": "gamma"},
+    ])
+    assert "Edit 2/2" in result and "An earlier edit changed the original match" in result
+    assert target.read_bytes() == b"alpha\n"
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+@pytest.mark.parametrize("add_newline", [False, True])
+def test_partial_diff_shows_change_to_final_newline(workspace, newline, add_newline):
+    target = workspace / "sample.txt"
+    before, after = ("tail", "tail" + newline) if add_newline else ("tail" + newline, "tail")
+    target.write_bytes(("head" + newline + before).encode())
+    result = editing.edit_text_file(target, "sample.txt", on_mismatch="skip", edits=[
+        {"old_string": "missing", "new_string": ""},
+        {"old_string": before, "new_string": after},
+    ])
+    assert result.startswith("ERROR[PARTIAL]")
+    diff_text = result.split("\n\nDiff:\n")[1]
+    assert "\r" not in diff_text
+    diff = diff_text.splitlines()
+    unterminated_line = "-tail" if add_newline else "+tail"
+    assert diff[diff.index(unterminated_line) + 1] == r"\ No newline at end of file"
+    assert target.read_bytes() == ("head" + newline + after).encode()
+
+
+@pytest.mark.parametrize("matching_edits", [
+    [],
+    [{"old_string": "end", "new_string": "end"}],
+    [{"old_string": "end", "new_string": "temp"}, {"old_string": "temp", "new_string": "end"}],
+])
+def test_skip_reports_failures_when_net_content_is_unchanged(workspace, matching_edits):
+    target = workspace / "sample.txt"
+    original = b"repeat repeat end"
+    target.write_bytes(original)
+    edits = [
+        {"old_string": "repeat", "new_string": "one"},
+        {"old_string": "missing", "new_string": "two"},
+        *matching_edits,
+    ]
+    with mock.patch.object(editing, "atomic_write_text") as write:
+        result = editing.edit_text_file(target, "sample.txt", edits=edits, on_mismatch="skip")
+    assert result.startswith("ERROR[VALIDATION]: No changes were written.")
+    assert f"{len(matching_edits)}/{len(edits)} edits matched. Fix and retry only #1, #2." in result
+    assert "Edit 1: Found 2 identical occurrences" in result
+    assert "Edit 2: No exact match" in result
+    assert "Diff:" not in result
+    write.assert_not_called()
+    assert target.read_bytes() == original
+
+
+@pytest.mark.parametrize("last_edit, expected_error", [
+    ({"old_string": "missing", "new_string": "2"}, "invalid JSON"),
+    ({"old_string": "   ", "new_string": "2"}, "old_string must be a non-empty string"),
+])
+def test_skip_still_aborts_on_invalid_json_or_invalid_edit(tools, workspace, last_edit, expected_error):
+    target = workspace / "sample.json"
+    original = b'{"a": 1}'
+    target.write_bytes(original)
+    with mock.patch.object(editing, "atomic_write_text") as write:
+        result = tools.edit_file_tool.invoke({
+            "path": "sample.json", "on_mismatch": "skip",
+            "edits": [{"old_string": "1", "new_string": "TEMP"}, last_edit],
+        })
+    assert result.startswith("ERROR[VALIDATION]")
+    assert expected_error in result and "No changes were written" in result
+    write.assert_not_called()
+    assert target.read_bytes() == original
+
+
 def test_batch_checks_only_final_json(workspace):
     target = workspace / "sample.json"
     target.write_bytes(b'{"a": 1}')
@@ -181,7 +279,13 @@ def test_batch_checks_only_final_json(workspace):
     assert target.read_bytes() == before
 
 
-def test_concurrent_change_is_not_overwritten(workspace):
+@pytest.mark.parametrize("edit_args", [
+    {"old_string": "original", "new_string": "ours"},
+    {"on_mismatch": "skip", "edits": [
+        {"old_string": "original", "new_string": "ours"}, {"old_string": "missing", "new_string": "other"},
+    ]},
+])
+def test_concurrent_change_is_not_overwritten(workspace, edit_args):
     target = workspace / "sample.txt"
     target.write_bytes(b"original")
 
@@ -190,7 +294,8 @@ def test_concurrent_change_is_not_overwritten(workspace):
         atomic_write_text(path, content, **kwargs)
 
     with mock.patch.object(editing, "atomic_write_text", side_effect=concurrent_write):
-        result = editing.edit_text_file(target, "sample.txt", "original", "ours")
+        result = editing.edit_text_file(target, "sample.txt", **edit_args)
+    assert result.startswith("ERROR[VALIDATION]")
     assert "File changed" in result
     assert target.read_bytes() == b"external change"
     assert sorted(path.name for path in workspace.iterdir()) == ["sample.txt"]
@@ -498,18 +603,22 @@ def test_match_failure_diagnostics_are_bounded(workspace):
     assert target.read_bytes() == original
 
 
-def test_late_match_failure_diagnostics_describe_unwritten_batch_state(workspace):
+def test_late_match_failure_diagnostics_describe_unwritten_batch_state(tools, workspace):
     target = workspace / "sample.py"
     original = b"first()\n    old()\n"
     target.write_bytes(original)
-    result = editing.edit_text_file(target, "sample.py", edits=[
-        {"old_string": "first()", "new_string": "first()\ninserted()"},
-        {"old_string": "old()\n\n", "new_string": "changed()\n"},
-    ])
-    assert result.startswith("ERROR[VALIDATION]: Edit 2:")
-    assert "Possible target starts at line 3" in result
+    with mock.patch.object(editing, "atomic_write_text") as write:
+        result = tools.edit_file_tool.invoke({"path": "sample.py", "edits": [
+            {"old_string": "first()", "new_string": "first()\ninserted()"},
+            {"old_string": "old()", "new_string": "staged()"},
+            {"old_string": "inserted()\n    wrong()", "new_string": "changed()\n"},
+        ]})
+    assert result.startswith("ERROR[VALIDATION]: Edit 3/3")
+    assert "line 3, column 5" in result and "found '    staged()'" in result
     assert "after preceding edits in memory" in result
     assert "No changes were written" in result
+    assert "Retry the full batch" in result and len(result) < 250
+    write.assert_not_called()
     assert target.read_bytes() == original
 
 
@@ -794,6 +903,7 @@ def test_batch_read_accepts_empty_top_level_path(tools, workspace, path):
     ("read_file_tool", {"file_path": "other.txt", "requests": [{"path": "sample.txt"}]}),
     ("edit_file_tool", {"path": "sample.txt", "old_string": "old", "edits": [{"old_string": "old", "new_string": "new"}]}),
     ("edit_file_tool", {"path": "sample.txt", "match_mode": "indentation", "edits": [{"old_string": "old", "new_string": "new"}]}),
+    ("edit_file_tool", {"path": "sample.txt", "old_string": "old", "new_string": "new", "on_mismatch": "skip"}),
 ])
 def test_conflicting_batch_arguments_are_rejected(tools, tool_name, payload):
     result = getattr(tools, tool_name).invoke(payload)
@@ -806,6 +916,7 @@ def test_conflicting_batch_arguments_are_rejected(tools, tool_name, payload):
     ("read_file_tool", {"requests": [{"offset": 0}]}),
     ("read_file_tool", {"requests": [{"path": "a.txt", "offset": -1}]}),
     ("edit_file_tool", {"path": "a.txt", "edits": []}),
+    ("edit_file_tool", {"path": "a.txt", "edits": [{"old_string": "a", "new_string": "b"}], "on_mismatch": "unknown"}),
     ("edit_file_tool", {"path": "a.txt", "edits": [{"old_string": "a", "new_string": "b"}] * 21}),
     ("edit_file_tool", {"path": "a.txt", "edits": [{"old_string": "a"}]}),
     ("edit_file_tool", {"path": "a.txt", "edits": [{"old_string": "a", "new_string": "b", "path": "other.txt"}]}),

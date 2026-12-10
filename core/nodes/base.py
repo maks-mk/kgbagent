@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, RemoveMessage, ToolMessage
 
+from core.runtime_prompt_policy import DEFAULT_AGENT_ROLE
 from core.state import AgentState
 from core.tool_issues import active_open_tool_issue
 from core.message_utils import (
@@ -253,31 +254,25 @@ class BaseMixin:
         return None
 
     def _get_base_prompt(self) -> str:
-        """Lazily load and cache the prompt to avoid repeated disk I/O."""
-        if self._cached_base_prompt is None:
-            prompt_path = self.config.prompt_path.absolute()
-            if self.config.prompt_path.exists():
-                try:
-                    self._cached_base_prompt = self.config.prompt_path.read_text("utf-8")
-                    logger.info("Loaded prompt from file: %s", prompt_path)
-                except Exception as e:
-                    logger.warning(
-                        "Failed to read prompt file %s: %s. Using built-in prompt.",
-                        prompt_path,
-                        e,
-                    )
-                    self._cached_base_prompt = (
-                        "You are an autonomous AI agent.\n"
-                        "Reason in English, Reply in Russian.\n"
-                        "Date: {{current_date}}"
-                    )
-            else:
-                logger.info("Prompt file not found at %s. Using built-in prompt.", prompt_path)
-                self._cached_base_prompt = (
-                    "You are an autonomous AI agent.\n"
-                    "Reason in English, Reply in Russian.\n"
-                    "Date: {{current_date}}"
-                )
+        """Load the optional role profile once per agent."""
+        if self._cached_base_prompt is not None:
+            return self._cached_base_prompt
+
+        prompt_path = self.config.prompt_path
+        try:
+            profile = prompt_path.read_text(encoding="utf-8-sig")
+        except FileNotFoundError:
+            profile = ""
+        except (OSError, UnicodeError) as exc:
+            logger.warning("Failed to read role profile %s: %s", prompt_path, exc)
+            profile = ""
+
+        if profile.strip():
+            logger.info("Loaded role profile from %s", prompt_path)
+            self._cached_base_prompt = profile
+        else:
+            logger.info("Using built-in agent role for %s", prompt_path)
+            self._cached_base_prompt = DEFAULT_AGENT_ROLE
         return self._cached_base_prompt
 
     def _check_invariants(self, state: AgentState):

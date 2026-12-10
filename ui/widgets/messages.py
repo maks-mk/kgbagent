@@ -16,6 +16,7 @@ from .foundation import (
     CollapsibleSection,
     CopySafePlainTextEdit,
     ElidedLabel,
+    TRANSCRIPT_CONTENT_MARGIN,
     _sync_plain_text_height,
     _collapsed_user_message_text,
     _fa_icon,
@@ -440,7 +441,7 @@ class AssistantMessageWidget(QFrame):
         self.content_widget = QWidget()
         self.content_widget.setObjectName("AssistantContent")
         self.content_layout = QVBoxLayout(self.content_widget)
-        self.content_layout.setContentsMargins(14, 6, 14, 6)
+        self.content_layout.setContentsMargins(TRANSCRIPT_CONTENT_MARGIN, 6, TRANSCRIPT_CONTENT_MARGIN, 6)
         self.content_layout.setSpacing(8)
         self._layout.addWidget(self.content_widget, 1)
 

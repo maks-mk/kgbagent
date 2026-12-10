@@ -3007,6 +3007,88 @@ class GuiUxTests(unittest.TestCase):
         self.assertTrue(tool_card.args_container.isHidden())
         self.assertFalse(tool_card.diff_section.content_container.isHidden())
 
+    def test_partial_edit_shows_one_diff_panel_and_groups_identical_reasons(self):
+        card = ToolCardWidget({"name": "edit_file", "args": {"path": "demo.txt"}})
+        try:
+            details = (
+                "ERROR[PARTIAL]: File updated. 1/3 edits matched. Fix and retry only #2, #3.\n"
+                "Edit 2: No exact match for old_string.\nEdit 3: No exact match for old_string."
+            )
+            marker = r"\ No newline at end of file"
+            diff = f"@@ -1 +1 @@\n-before\n{marker}\n+after\n{marker}"
+            card.finish({"content": f"{details}\n\nDiff:\n```diff\n{diff}\n```", "is_error": True, "diff": diff})
+            self.assertEqual(card.action_label.full_text(), "Partially edited demo.txt +1 -1")
+            card.tool_button.click()
+            self.assertTrue(card.args_container.isHidden())
+            self.assertIsNone(card.args_view)
+            self.assertFalse(card.diff_section.content_container.isHidden())
+            panel = card.diff_section.content
+            self.assertFalse(panel.notice_label.isHidden())
+            self.assertEqual(panel.notice_label.text(), "1/3 edits matched · Skipped #2, #3 — No exact match for old_string.")
+            self.assertTrue(all(label.isHidden() for label in (panel.path_label, panel.added_label, panel.removed_label)))
+            self.assertEqual(panel.editor.toPlainText().splitlines(), ["     1        - before", "            1 + after"])
+            card.tool_button.click()
+            self.assertTrue(card.diff_section.content_container.isHidden())
+        finally:
+            card.deleteLater()
+
+    def test_edit_diff_only_labels_actual_final_newline_changes(self):
+        marker = r"\ No newline at end of file"
+        panel = DiffBlockWidget("")
+        self.addCleanup(panel.deleteLater)
+        cases = (
+            (f"@@ -1 +1 @@\n-tail\n{marker}\n+tail", "Final newline added"),
+            (f"@@ -1 +1 @@\n-tail\n+tail\n{marker}", "Final newline removed"),
+            (f"@@ -1,2 +1,2 @@\n-before\n+after\n tail\n{marker}", ""),
+            (f"@@ -0,0 +1 @@\n+tail\n{marker}", ""),
+            (f"@@ -1 +0,0 @@\n-tail\n{marker}", ""),
+        )
+        for diff, label in cases:
+            with self.subTest(diff=diff):
+                panel.set_diff(diff)
+                text = panel.editor.toPlainText()
+                self.assertNotIn(marker, text)
+                if label:
+                    self.assertEqual(text.splitlines()[-1], label)
+                else:
+                    self.assertNotIn("Final newline", text)
+
+        diff = cases[0][0]
+        panel.set_diff(diff)
+        with mock.patch("ui.widgets.foundation.QApplication.clipboard") as clipboard:
+            panel.copy_button.click()
+            clipboard.return_value.setText.assert_called_once_with(diff)
+
+    def test_edit_diff_keeps_distinct_reasons_and_warnings_on_refresh(self):
+        card = ToolCardWidget({"name": "edit_file", "args": {"path": "demo.txt"}})
+        try:
+            diff = "-before\n+after"
+            content = (
+                "ERROR[PARTIAL]: File updated. 1/3 edits matched. Fix and retry only #1, #3.\n"
+                "Edit 1: Text <tag> missing.\nEdit 3: Ambiguous match."
+                f"\n\nDiff:\n```diff\n{diff}\n```\nWarning: Check indentation."
+            )
+            card.finish({"content": content.replace("\n", "\r\n"), "is_error": True, "diff": diff})
+            panel = card.diff_section.content
+            self.assertEqual(panel.notice_label.text(), (
+                "1/3 edits matched · Skipped #1 — Text <tag> missing.\n"
+                "Skipped #3 — Ambiguous match.\nWarning: Check indentation."
+            ))
+            self.assertEqual(panel.notice_label.textFormat(), Qt.PlainText)
+            card.finish({"content": "Success: File edited.", "is_error": False, "diff": diff})
+            self.assertTrue(panel.notice_label.isHidden())
+            self.assertFalse(panel.path_label.isHidden())
+            self.assertIs(card.diff_section.content, panel)
+            card.tool_button.click()
+            error = "ERROR[VALIDATION]: No changes were written."
+            card.finish({"content": error, "is_error": True, "diff": ""})
+            card.tool_button.click()
+            self.assertTrue(card.diff_section.content_container.isHidden())
+            self.assertFalse(card.args_container.isHidden())
+            self.assertEqual(card.args_view.toPlainText(), error)
+        finally:
+            card.deleteLater()
+
     def test_write_file_card_appears_at_complete_path_before_content(self):
         self.window._handle_initialized(self._snapshot_payload())
         self.window._handle_event(StreamEvent("run_started", {"text": "Сохрани файл"}))

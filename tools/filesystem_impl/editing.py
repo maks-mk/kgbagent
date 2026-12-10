@@ -1,6 +1,7 @@
 import difflib
 import json
 import re
+from io import StringIO
 from pathlib import Path
 
 from core.errors import ErrorType, format_error
@@ -8,6 +9,10 @@ from core.errors import ErrorType, format_error
 from .pathing import atomic_write_text
 
 _READ_FILE_LINE_NUMBER_RE = re.compile(r"^( *[1-9][0-9]*) {2}(.*)$")
+
+
+class _EditMismatch(ValueError):
+    """A well-formed edit could not be matched or realigned unambiguously."""
 
 
 def _strip_read_file_line_numbers(text: str) -> tuple[str, bool]:
@@ -34,12 +39,10 @@ def _exact_text_pattern(text: str) -> re.Pattern[str]:
     return re.compile(r"(?:\r\n|(?<!\r)\n)".join(re.escape(line) for line in text.split("\n")))
 
 
-def _match_failure_hint(content: str, old_text: str) -> str:
+def _match_failure_hint(content: str, old_text: str, *, batch_original: str | None = None) -> str:
     """Locate a possible block for diagnostics only; never use it to edit text."""
-    guidance = (
-        "Read the current file with read_file(show_line_numbers=false); copy only file text, "
-        "not headers/footers. Preserve whitespace and do not reuse stale or truncated text."
-    )
+    guidance = "Reread with read_file(show_line_numbers=false)."
+    compact = batch_original is not None
     file_lines = content.replace("\r\n", "\n").split("\n")
     search_lines = old_text.split("\n")
     # Index all non-blank search anchors in one file pass. The longest line may
@@ -59,10 +62,16 @@ def _match_failure_hint(content: str, old_text: str) -> str:
                 locations.append(index - anchor_index)
     available = [candidate for anchor, candidate in anchors.items() if candidate[1]]
     if not available:
-        return guidance
+        if batch_original is None:
+            return guidance
+        if content is not batch_original and _exact_text_pattern(old_text).search(batch_original):
+            return "An earlier edit changed the original match."
+        return ""
     _, starts = max(available, key=lambda candidate: len(search_lines[candidate[0]].strip()))
     if len(starts) > 1:
         locations = ", ".join(str(start + 1) for start in starts)
+        if compact:
+            return f"Possible starts at lines {locations}."
         return f"Possible target blocks start at lines {locations} (up to 3 shown); no block was selected. {guidance}"
 
     start = starts[0]
@@ -74,14 +83,21 @@ def _match_failure_hint(content: str, old_text: str) -> str:
             if actual is not None:
                 while column < min(len(expected), len(actual)) and expected[column] == actual[column]:
                     column += 1
-            preview_start = max(0, column - 60)
+            preview_start = max(0, column - (16 if compact else 60))
+            preview_end = preview_start + (48 if compact else 160)
 
             def preview(line: str | None) -> str:
                 if line is None:
                     return "<EOF>"
                 return (
-                    ("..." if preview_start else "") + repr(line[preview_start:preview_start + 160])
-                    + ("..." if len(line) > preview_start + 160 else "")
+                    ("..." if preview_start else "") + repr(line[preview_start:preview_end])
+                    + ("..." if len(line) > preview_end else "")
+                )
+
+            if compact:
+                return (
+                    f"Near line {start + index + 1}, column {column + 1} in this step: "
+                    f"expected {preview(expected)}, found {preview(actual)}."
                 )
 
             def character(line: str | None) -> str:
@@ -98,7 +114,7 @@ def _match_failure_hint(content: str, old_text: str) -> str:
             if actual is None:
                 hint += "The requested block extends beyond EOF (possibly a missing final newline). "
             elif expected.translate(whitespace) == actual.translate(whitespace):
-                hint += "Spaces/tabs differ; leading, internal and trailing whitespace remain significant. "
+                hint += "Spaces/tabs differ. "
             break
     return hint + guidance
 
@@ -151,22 +167,25 @@ def _realign_indentation(
             # A dedent must remove the same whitespace suffix from the file base.
             removed_indent = new_base[len(current_indent):]
             if not file_base.endswith(removed_indent):
-                raise ValueError("Cannot preserve relative indentation in this block.")
+                raise _EditMismatch("Cannot preserve relative indentation in this block.")
             result.append(file_base[:-len(removed_indent)] + content)
         else:
-            raise ValueError("Mixed indentation cannot be realigned safely.")
+            raise _EditMismatch("Mixed indentation cannot be realigned safely.")
 
     return result
 
 
-def _apply_text_edit(content: str, old_string: str, new_string: str, *, replace_all: bool, match_mode: str) -> tuple[str, int, list[str]]:
+def _apply_text_edit(
+    content: str, old_string: str, new_string: str, *, replace_all: bool, match_mode: str,
+    batch_original: str | None = None,
+) -> tuple[str, int, list[str]]:
     if not isinstance(old_string, str) or not old_string.strip():
         raise ValueError("old_string must be a non-empty string.")
     if not isinstance(new_string, str):
         raise ValueError("new_string must be a string (use an empty string to delete text).")
     if not isinstance(replace_all, bool):
         raise ValueError("replace_all must be a boolean.")
-    if match_mode not in {"exact", "indentation"}:
+    if match_mode not in ("exact", "indentation"):
         raise ValueError("match_mode must be 'exact' or 'indentation'.")
 
     old_text = old_string.replace("\r\n", "\n")
@@ -191,14 +210,13 @@ def _apply_text_edit(content: str, old_string: str, new_string: str, *, replace_
     previous_end = 0
     for candidate in re.finditer(f"(?=({pattern.pattern}))", content):
         if candidate.start() < previous_end:
-            raise ValueError("Exact matches overlap; provide a non-overlapping target block.")
+            raise _EditMismatch("Exact matches overlap; provide a non-overlapping target block.")
         previous_end = candidate.end(1)
         count += 1
     if count:
         if count > 1 and not replace_all:
-            raise ValueError(
-                f"Found {count} identical occurrences of the exact target text. "
-                "Provide more context to uniquely identify the block, or set replace_all=true."
+            raise _EditMismatch(
+                f"Found {count} identical occurrences. Add context or set replace_all=true."
             )
 
         def replacement(match):
@@ -208,10 +226,8 @@ def _apply_text_edit(content: str, old_string: str, new_string: str, *, replace_
         return pattern.sub(replacement, content, count=0 if replace_all else 1), count, warnings
 
     if match_mode == "exact":
-        raise ValueError(
-            "Could not find an exact match for old_string. " + _match_failure_hint(content, old_text)
-            + " Use match_mode='indentation' only for an intentional leading-indentation adjustment."
-        )
+        hint = _match_failure_hint(content, old_text, batch_original=batch_original)
+        raise _EditMismatch(f"No exact match for old_string. {hint}".rstrip())
 
     file_lines = content.replace("\r\n", "\n").split("\n")
     search_lines = old_text.split("\n")
@@ -228,7 +244,7 @@ def _apply_text_edit(content: str, old_string: str, new_string: str, *, replace_
             continue
         try:
             aligned_search = _realign_indentation(file_lines, index, search_len, search_lines)
-        except ValueError:
+        except _EditMismatch:
             continue
         if aligned_search != block:
             continue
@@ -236,15 +252,12 @@ def _apply_text_edit(content: str, old_string: str, new_string: str, *, replace_
             continue
         matches.append(index)
     if not matches:
-        raise ValueError(
-            "Could not find a leading-indentation match for old_string. "
-            "Internal/trailing whitespace and relative indentation must match exactly. "
-            + _match_failure_hint(content, old_text)
-        )
+        hint = _match_failure_hint(content, old_text, batch_original=batch_original)
+        raise _EditMismatch(f"No leading-indentation match for old_string. {hint}".rstrip())
     if len(matches) > 1 and not replace_all:
-        raise ValueError(f"Found {len(matches)} occurrences of the target block. Provide more context or set replace_all=true.")
+        raise _EditMismatch(f"Found {len(matches)} occurrences. Add context or set replace_all=true.")
     if any(right < left + search_len for left, right in zip(matches, matches[1:])):
-        raise ValueError("Indentation matches overlap; provide a non-overlapping target block.")
+        raise _EditMismatch("Indentation matches overlap; provide a non-overlapping target block.")
 
     raw_lines = content.split("\n")
     starts = []
@@ -269,9 +282,33 @@ def _apply_text_edit(content: str, old_string: str, new_string: str, *, replace_
     return updated, len(matches), warnings
 
 
+def _skipped_edits_result(skipped: dict[int, str], total: int, *, written: bool) -> str:
+    outcome = "File updated." if written else "No changes were written."
+    retry = ", ".join(f"#{index}" for index in skipped)
+    details = "\n".join(f"Edit {index}: {reason}" for index, reason in skipped.items())
+    return format_error(
+        ErrorType.PARTIAL if written else ErrorType.VALIDATION,
+        f"{outcome} {total - len(skipped)}/{total} edits matched. Fix and retry only {retry}.\n{details}",
+    )
+
+
+def _edit_diff(before: str, after: str, path_label: str) -> str:
+    diff = difflib.unified_diff(
+        StringIO(before, newline="").readlines(), StringIO(after, newline="").readlines(),
+        fromfile=f"a/{path_label}", tofile=f"b/{path_label}",
+    )
+    lines = []
+    for line in diff:
+        lines.append(line.rstrip("\r\n"))
+        if not line.endswith(("\r", "\n")):
+            lines.append(r"\ No newline at end of file")
+    return "\n".join(lines)
+
+
 def edit_text_file(
     target: Path, path_label: str, old_string: str | None = None, new_string: str | None = None,
     *, replace_all: bool = False, match_mode: str = "exact", edits: list[dict] | None = None,
+    on_mismatch: str = "abort",
 ) -> str:
     """Apply ordered edits in memory, validate the final result, then write once."""
     try:
@@ -279,6 +316,8 @@ def edit_text_file(
             return format_error(ErrorType.NOT_FOUND, f"File '{path_label}' not found.")
         if not target.is_file():
             return format_error(ErrorType.VALIDATION, f"'{path_label}' is not a file.")
+        if on_mismatch not in ("abort", "skip"):
+            raise ValueError("on_mismatch must be 'abort' or 'skip'.")
         if edits is not None:
             if old_string is not None or new_string is not None or replace_all or match_mode != "exact":
                 raise ValueError("Do not mix edits with top-level old_string/new_string/replace_all/match_mode.")
@@ -286,11 +325,10 @@ def edit_text_file(
                 raise ValueError("edits must contain 1-20 replacements for the same file.")
             operations = edits
         else:
+            if on_mismatch != "abort":
+                raise ValueError("on_mismatch='skip' requires an edits batch.")
             operations = [{"old_string": old_string, "new_string": new_string,
                            "replace_all": replace_all, "match_mode": match_mode}]
-        for index, operation in enumerate(operations, 1):
-            if not isinstance(operation, dict) or set(operation) - {"old_string", "new_string", "replace_all", "match_mode"}:
-                raise ValueError(f"Edit {index}: only old_string, new_string, replace_all and match_mode are allowed.")
 
         original_bytes = target.read_bytes()
         try:
@@ -300,18 +338,31 @@ def edit_text_file(
         new_content = content
         replacements = 0
         warnings = []
+        skipped: dict[int, str] = {}
         for index, operation in enumerate(operations, 1):
             try:
+                if not isinstance(operation, dict) or set(operation) - {"old_string", "new_string", "replace_all", "match_mode"}:
+                    raise ValueError("Only old_string, new_string, replace_all and match_mode are allowed.")
                 new_content, count, edit_warnings = _apply_text_edit(
                     new_content, operation.get("old_string"), operation.get("new_string"),
                     replace_all=operation.get("replace_all", False), match_mode=operation.get("match_mode", "exact"),
+                    batch_original=content if edits is not None else None,
                 )
             except ValueError as exc:
-                context = " Diagnostics refer to content after preceding edits in memory." if index > 1 else ""
-                raise ValueError(f"Edit {index}: {exc}{context} No changes were written.") from exc
+                if on_mismatch == "skip" and isinstance(exc, _EditMismatch):
+                    skipped[index] = str(exc)
+                    continue
+                if edits is None:
+                    raise ValueError(f"{exc} No changes were written.") from exc
+                context = " after preceding edits in memory" if index > 1 else ""
+                raise ValueError(
+                    f"Edit {index}/{len(edits)} failed{context}. No changes were written. Retry the full batch.\n{exc}"
+                ) from exc
             replacements += count
             warnings.extend(warning for warning in edit_warnings if warning not in warnings)
         if new_content == content:
+            if skipped:
+                return _skipped_edits_result(skipped, len(operations), written=False)
             return "No changes: replacement is identical to the existing text."
         if target.suffix.lower() == ".json":
             try:
@@ -319,13 +370,14 @@ def edit_text_file(
             except json.JSONDecodeError as exc:
                 raise ValueError(f"Edit would produce invalid JSON in '{path_label}' (line {exc.lineno}, column {exc.colno}): {exc.msg}. No changes were written.") from exc
 
-        atomic_write_text(target, new_content, expected_content=original_bytes)
-        diff = difflib.unified_diff(
-            content.splitlines(), new_content.splitlines(), fromfile=f"a/{path_label}", tofile=f"b/{path_label}", lineterm="",
-        )
         warning_text = "".join(f"\n\nWarning: {warning}" for warning in warnings)
-        diff_text = "\n".join(diff)
-        return f"Success: File edited. ({replacements} replacement(s)){warning_text}\n\nDiff:\n```diff\n{diff_text}\n```"
+        diff_text = _edit_diff(content, new_content, path_label)
+        status = f"Success: File edited. ({replacements} replacement(s))"
+        if skipped:
+            status = _skipped_edits_result(skipped, len(operations), written=True)
+        report = f"{status}{warning_text}\n\nDiff:\n```diff\n{diff_text}\n```"
+        atomic_write_text(target, new_content, expected_content=original_bytes)
+        return report
     except ValueError as exc:
         return format_error(ErrorType.VALIDATION, str(exc))
     except Exception as exc:
