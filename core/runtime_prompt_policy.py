@@ -14,6 +14,7 @@ from core.message_utils import compact_text
 
 
 DEFAULT_AGENT_ROLE = "You are an autonomous AI assistant for general-purpose tasks."
+CACHEABLE_PROMPT_KEY = "cacheable_agent_prompt"
 
 CHAT_MODE_BASE_PROMPT = (
     "You are a general-purpose AI assistant working in chat mode. Answer directly using the conversation "
@@ -33,6 +34,18 @@ RESPONSE_POLICY = (
     "they affect the result, limit verification or require user action. If blocked, say what you tried, "
     "what failed and what you need."
 )
+
+
+def cacheable_prompt_message(*, content: str) -> SystemMessage:
+    return SystemMessage(content=content, additional_kwargs={CACHEABLE_PROMPT_KEY: True})
+
+
+def uses_gpt62_responses(config: AgentConfig) -> bool:
+    return (
+        config.provider == "openai"
+        and getattr(config, "llm_api_mode", "chat") == "responses"
+        and config.openai_model.strip().lower().startswith("gpt-6.2-")
+    )
 
 
 @dataclass(frozen=True)
@@ -90,20 +103,20 @@ class RuntimePromptPolicyBuilder:
     def build_messages(self, context: RuntimePromptContext) -> List[SystemMessage]:
         messages: List[SystemMessage] = [
             SystemMessage(content=self._build_runtime_contract(context)),
-            SystemMessage(content=RESPONSE_POLICY),
+            cacheable_prompt_message(content=RESPONSE_POLICY),
         ]
 
         strict_mode_message = self._build_strict_mode_message()
         if strict_mode_message:
-            messages.append(SystemMessage(content=strict_mode_message))
+            messages.append(cacheable_prompt_message(content=strict_mode_message))
 
         tool_access_message = self._build_tool_access_message(context)
         if tool_access_message:
-            messages.append(SystemMessage(content=tool_access_message))
+            messages.append(cacheable_prompt_message(content=tool_access_message))
 
         request_user_input_message = self._build_request_user_input_policy(context)
         if request_user_input_message:
-            messages.append(SystemMessage(content=request_user_input_message))
+            messages.append(cacheable_prompt_message(content=request_user_input_message))
 
         if context.user_choice_locked:
             messages.append(
@@ -117,7 +130,7 @@ class RuntimePromptPolicyBuilder:
             )
 
         if context.tools_available:
-            messages.append(SystemMessage(content=self.TOOL_INTENT_REQUIREMENT_TEXT))
+            messages.append(cacheable_prompt_message(content=self.TOOL_INTENT_REQUIREMENT_TEXT))
         
         return messages
 

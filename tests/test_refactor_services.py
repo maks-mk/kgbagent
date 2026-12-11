@@ -185,11 +185,54 @@ class RefactorServicesTests(unittest.TestCase):
                         open_tool_issue=None,
                     )
                     prompt = "\n".join(str(msg.content) for msg in context if isinstance(msg, SystemMessage))
-                    self.assertTrue(prompt.startswith(expected_role))
+                    if name == "custom":
+                        self.assertLess(prompt.index("Reply in the user's language by default."), prompt.index(expected_role))
+                    else:
+                        self.assertTrue(prompt.startswith(expected_role))
                     self.assertIn("Reply in the user's language by default.", prompt)
                     self.assertIn("role profile's explicit language preference", prompt)
                     self.assertIn("A language explicitly requested by the user takes precedence.", prompt)
                     self.assertNotIn("Reply in Russian", prompt)
+
+    def test_agent_prompt_keeps_stable_prefix_when_request_context_changes(self):
+        for provider, model, mode in (
+            ("openai", "gpt-6.1-sol", "responses"),
+            ("openai", "gpt-4o", "chat"),
+            ("anthropic", "claude-sonnet-4-6", "chat"),
+            ("gemini", "gemini-2.5-pro", "chat"),
+        ):
+            with self.subTest(provider=provider, model=model, mode=mode):
+                nodes = AgentNodes(
+                    config=self._make_config(
+                        PROVIDER=provider, LLM_API_MODE=mode, OPENAI_MODEL=model,
+                        ANTHROPIC_MODEL=model, GEMINI_MODEL=model,
+                        ANTHROPIC_API_KEY="test-key", GEMINI_API_KEY="test-key",
+                    ),
+                    llm=mock.Mock(),
+                    tools=[],
+                )
+                history = [HumanMessage(content="Continue.")]
+                prefixes = []
+                for summary, task, locked in (
+                    ("Original memory", "Original task", False),
+                    ("Updated memory", "Updated task", True),
+                ):
+                    context = nodes._build_agent_context(
+                        history, summary=summary, current_task=task, tools_available=True,
+                        active_tool_names=["read_file", "edit_file", "request_user_input"],
+                        open_tool_issue=None, user_choice_locked=locked,
+                    )
+                    self.assertEqual(context[-1:], history)
+                    prompt = "\n\n".join(str(message.content) for message in context[:-1])
+                    prefix, marker, runtime = prompt.partition("Conversation memory (reference data):")
+                    self.assertTrue(marker)
+                    self.assertIn("TOOL INTENT REQUIREMENT:", prefix)
+                    self.assertIn("SAFETY POLICY:", prefix)
+                    self.assertIn(f"<memory>\n{summary}\n</memory>", runtime)
+                    self.assertIn(f"Current task: {task}", runtime)
+                    self.assertEqual("USER CHOICE ALREADY COLLECTED IN THIS TURN." in runtime, locked)
+                    prefixes.append(prefix)
+                self.assertEqual(prefixes[0], prefixes[1])
 
     def test_runtime_only_adds_workspace_guidance_for_relevant_tools(self):
         builder = RuntimePromptPolicyBuilder(config=self._make_config())

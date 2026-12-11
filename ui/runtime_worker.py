@@ -17,6 +17,7 @@ import agent as agent_runtime
 from ui import runtime_setup
 from core.config import AgentConfig
 from core.checkpointing import compact_checkpoint_database, format_bytes
+from core.http_headers import model_request_session
 from core.model_profiles import ModelProfileStore, find_active_profile, normalize_profiles_payload
 from core.multimodal import (
     DEFAULT_MODEL_CAPABILITIES,
@@ -615,9 +616,10 @@ class AgentRunWorker(QObject):
                     except Exception:
                         logger.warning("chat_title_reasoning_kwargs_failed", exc_info=True)
                         title_kwargs = {}
-                    generated = await generate_chat_title_with_llm(
-                        title_llm, request_payload["text"], logger, extra_kwargs=title_kwargs
-                    )
+                    with model_request_session(self.current_session):
+                        generated = await generate_chat_title_with_llm(
+                            title_llm, request_payload["text"], logger, extra_kwargs=title_kwargs
+                        )
                     if generated:
                         self.current_session.title = generated
                         self.store.save_active_session(self.current_session, touch=False, set_active=True)
@@ -697,12 +699,6 @@ class AgentRunWorker(QObject):
                     self.event_emitted.emit(StreamEvent("assistant_boundary", {"reset_sequence": True}))
                 if stream_repair_resume_attempts:
                     self._active_run_elapsed_seconds = max(self._active_run_elapsed_seconds, time.monotonic() - started_at)
-                stream = self.agent_app.astream(
-                    payload,
-                    config=build_graph_config(self.current_session.thread_id, self.config.max_loops),
-                    stream_mode=["messages", "updates", "custom"],
-                    version="v2",
-                )
                 processor = StreamProcessor(
                     self._emit_stream_event,
                     text_max_chars=self.config.stream_text_max_chars,
@@ -720,7 +716,14 @@ class AgentRunWorker(QObject):
                         for tool_name in status.get("loaded_tools", [])
                     },
                 )
-                result = await processor.process_stream(stream)
+                with model_request_session(self.current_session):
+                    stream = self.agent_app.astream(
+                        payload,
+                        config=build_graph_config(self.current_session.thread_id, self.config.max_loops),
+                        stream_mode=["messages", "updates", "custom"],
+                        version="v2",
+                    )
+                    result = await processor.process_stream(stream)
                 self._active_run_elapsed_seconds = result.elapsed_seconds
 
                 if result.cancelled:

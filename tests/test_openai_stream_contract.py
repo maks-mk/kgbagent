@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from functools import partial
 from unittest import mock
 
 import httpx
@@ -10,7 +11,9 @@ from langchain_core.messages import HumanMessage
 from langchain_openai import ChatOpenAI
 from pydantic import BaseModel
 
-from core.providers.openai_reasoning import _build_reasoning_debug_chat_openai
+from core.config import AgentConfig
+from core.http_headers import model_request_session
+from core.providers.openai_reasoning import create_openai_chat_model
 
 
 class Answer(BaseModel):
@@ -18,12 +21,28 @@ class Answer(BaseModel):
 
 
 @pytest.mark.parametrize("structured", [False, True])
-def test_sync_async_chat_streams_preserve_reasoning_headers_callbacks_and_final_completion(structured):
+def test_sync_async_chat_streams_preserve_reasoning_headers_callbacks_and_final_completion(
+    structured, tmp_path, monkeypatch
+):
     requests = []
     text = '{"answer":"OK"}' if structured else "Visible answer"
+    profile = {"user-agent": "HeadersTest/1.0", "X-Custom-Client": "enabled"}
+    session_headers = {"x-opencode-session-id": "<session.id>", "x-session-affinity": "<affinity>"}
+    headers_file = tmp_path / "headers.json"
+    headers_file.write_text(json.dumps({"default_headers": profile, "session_headers": session_headers}), encoding="utf-8")
+    monkeypatch.setenv("HEADERS_FILE", str(headers_file))
 
     def handle(request):
         assert request.url.path.endswith("/chat/completions")
+        assert request.headers["authorization"] == "Bearer test"
+        assert request.headers.get_list("user-agent") == [profile["user-agent"]]
+        assert request.headers["x-custom-client"] == profile["X-Custom-Client"]
+        assert request.headers["x-opencode-session-id"] == "stream-session"
+        assert request.headers["x-session-affinity"] == "stream-session"
+        assert set(request.headers) - {name.lower() for name in profile} - session_headers.keys() <= {
+            "host", "authorization", "content-type", "content-length",
+            "openai-beta", "openai-organization", "openai-project",
+        }
         requests.append(json.loads(request.content))
         deltas = [
             {"role": "assistant", "content": "", "reasoning_content": "Plan first. "},
@@ -55,13 +74,19 @@ def test_sync_async_chat_streams_preserve_reasoning_headers_callbacks_and_final_
             "content-type": "text/event-stream", "x-request-id": "stream-contract",
         })
 
-    sync_client = httpx.Client(transport=httpx.MockTransport(handle))
-    async_client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
-    model = _build_reasoning_debug_chat_openai(ChatOpenAI)(
-        model="deepseek-v4-flash", api_key="test", base_url="https://gateway.example/v1",
-        use_responses_api=False, include_response_headers=not structured,
-        http_client=sync_client, http_async_client=async_client,
-    )
+    transport = httpx.MockTransport(handle)
+    with (
+        mock.patch("openai.DefaultHttpxClient", side_effect=partial(httpx.Client, transport=transport)),
+        mock.patch("openai.DefaultAsyncHttpxClient", side_effect=partial(httpx.AsyncClient, transport=transport)),
+    ):
+        model = create_openai_chat_model(AgentConfig(
+            provider="openai", openai_model="deepseek-v4-flash", openai_api_key="test",
+            openai_base_url="https://gateway.example/v1", llm_api_mode="chat", enable_model_reasoning=False,
+        ))
+    assert isinstance(model, ChatOpenAI)
+    model.include_response_headers = not structured
+    sync_client = model.http_client
+    async_client = model.http_async_client
     sync_manager = mock.Mock()
     async_manager = mock.Mock(on_llm_new_token=mock.AsyncMock())
     kwargs = {"response_format": Answer} if structured else {"stream_usage": True}
@@ -69,8 +94,9 @@ def test_sync_async_chat_streams_preserve_reasoning_headers_callbacks_and_final_
 
     async def run_async():
         try:
-            sync_chunks = list(model._stream(messages, run_manager=sync_manager, **kwargs))
-            async_chunks = [chunk async for chunk in model._astream(messages, run_manager=async_manager, **kwargs)]
+            with model_request_session("stream-session"):
+                sync_chunks = list(model._stream(messages, run_manager=sync_manager, **kwargs))
+                async_chunks = [chunk async for chunk in model._astream(messages, run_manager=async_manager, **kwargs)]
             return sync_chunks, async_chunks
         finally:
             await async_client.aclose()

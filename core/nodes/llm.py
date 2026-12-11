@@ -15,12 +15,14 @@ from core.api_key_rotation import (
     classify_provider_error,
     describe_provider_error,
 )
+from core.http_headers import model_request_session
 from core.state import AgentState
 from core.node_errors import EmptyLLMResponseError
 from core.message_utils import visible_text_content
 from core.text_utils import has_visible_text
 from core.providers.anthropic import anthropic_prompt_cache_kwargs
 from core.providers.factory import prepare_llm_with_tools
+from core.runtime_prompt_policy import uses_gpt62_responses
 
 logger = logging.getLogger("agent")
 
@@ -60,6 +62,7 @@ class LLMMixin:
         # One-shot summarization calls bypass this loop: only agent requests
         # build a reusable conversation prefix worth caching.
         invocation_kwargs = anthropic_prompt_cache_kwargs(self.config)
+        separate_request_instructions = uses_gpt62_responses(self.config)
         configured_max_attempts = max(1, self.config.max_retries)
         retry_delay = max(0, self.config.retry_delay)
         transient_retry_count = 0
@@ -80,8 +83,13 @@ class LLMMixin:
         while True:
             invocation_attempt += 1
             try:
-                normalized_context = self._normalize_system_prefix_for_provider(context)
-                response = await current_llm.ainvoke(normalized_context, **invocation_kwargs)
+                if separate_request_instructions:
+                    model_input, request_kwargs = self.context_builder.prepare_model_request(context)
+                else:
+                    model_input = self._normalize_system_prefix_for_provider(context)
+                    request_kwargs = {}
+                with model_request_session((state or {}).get("session_id")):
+                    response = await current_llm.ainvoke(model_input, **invocation_kwargs, **request_kwargs)
                 invalid_calls = getattr(response, "invalid_tool_calls", None)
                 # Thinking/redacted blocks are non-empty content, but not a visible answer.
                 has_content = has_visible_text(visible_text_content(response.content))
@@ -143,7 +151,7 @@ class LLMMixin:
                         system_content = str(context[0].content)
                         if auto_tool_choice_warning not in system_content:
                             system_content = f"{system_content}\n\n{auto_tool_choice_warning}"
-                        context[0] = SystemMessage(content=system_content)
+                            context[0] = context[0].model_copy(update={"content": system_content})
                     continue
 
                 is_transient = self._is_transient_llm_error(e)

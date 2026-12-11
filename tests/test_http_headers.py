@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import unittest
@@ -5,8 +6,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
 
+import httpx
+
 import core.http_headers as http_headers
 from core.http_headers import load_openai_headers, load_provider_headers
+from core.session_store import SessionStore, normalize_project_path
 
 
 class OpenAIHeadersTests(unittest.TestCase):
@@ -155,6 +159,68 @@ class SectionedHeadersTests(unittest.TestCase):
         self.assertTrue(result.get("User-Agent", "").startswith("codex_cli_rs/"))
         for forbidden in ("Authorization", "Cookie", "Host", "Content-Length", "ChatGPT-Account-ID"):
             self.assertNotIn(forbidden, result)
+
+
+class SessionRequestHeadersTests(unittest.TestCase):
+    def test_session_headers_use_parent_fork_source_or_current_session(self):
+        with TemporaryDirectory() as temp_dir:
+            workspace = Path(temp_dir)
+            store = SessionStore(workspace / "session.json")
+            root = store.new_session("memory", "memory", project_path=workspace)
+            fork = store.new_session("memory", "memory", project_path=workspace, fork_source_session_id=root.session_id)
+            child = store.new_session(
+                "memory", "memory", project_path=workspace,
+                parent_session_id=fork.session_id, fork_source_session_id=root.session_id,
+            )
+            store.save_active_session(child)
+            child = store.get_session(child.session_id)
+            self.assertIsNotNone(child)
+
+            profile = http_headers.OpenAIRequestHeaderFilter(
+                {"User-Agent": "custom"},
+                session_headers={
+                    "x-opencode-session-id": "<session.id>",
+                    "x-opencode-project": "<session.projectID>",
+                    "x-session-affinity": "<affinity>",
+                    "X-Session-Id": "<affinity>",
+                    "x-opencode-session": "<affinity>",
+                    "X-Unresolved": "<unknown>",
+                    "Authorization": "<session.id>",
+                },
+                child_session_headers={
+                    "x-opencode-parent-session-id": "<session.parentID>",
+                    "x-parent-session-id": "<session.parentID>",
+                },
+            )
+            project_id = hashlib.sha256(os.path.normcase(normalize_project_path(workspace)).encode()).hexdigest()
+            base_headers = {"host": "example.test", "authorization": "Bearer key", "user-agent": "custom"}
+
+            def outbound_headers():
+                request = httpx.Request("GET", "https://example.test", headers={
+                    "Authorization": "Bearer key", "User-Agent": "SDK", "X-Stainless-Lang": "python",
+                })
+                profile.filter(request)
+                return dict(request.headers)
+
+            for session, affinity, parents in (
+                (root, root.session_id, {}),
+                (fork, root.session_id, {}),
+                (child, fork.session_id, {
+                    "x-opencode-parent-session-id": fork.session_id,
+                    "x-parent-session-id": fork.session_id,
+                }),
+            ):
+                with self.subTest(session=session.session_id), http_headers.model_request_session(session):
+                    self.assertEqual(outbound_headers(), {
+                        **base_headers,
+                        "x-opencode-session-id": session.session_id,
+                        "x-opencode-project": project_id,
+                        "x-session-affinity": affinity,
+                        "x-session-id": affinity,
+                        "x-opencode-session": affinity,
+                        **parents,
+                    })
+            self.assertEqual(outbound_headers(), base_headers)
 
 
 if __name__ == "__main__":

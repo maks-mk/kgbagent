@@ -18,7 +18,7 @@ from langchain_core.messages import (
 
 from core import constants
 from core.config import AgentConfig
-from core.message_utils import iter_message_tool_calls, stringify_content
+from core.message_utils import format_conversation_memory, iter_message_tool_calls, stringify_content
 from core.multimodal import (
     IMAGE_CONTENT_OMITTED_PLACEHOLDER,
     IMAGE_INPUT_PROFILE_KEYS,
@@ -34,9 +34,12 @@ from core.multimodal import (
 )
 from core.tool_args import canonicalize_tool_args
 from core.runtime_prompt_policy import (
+    CACHEABLE_PROMPT_KEY,
     CHAT_MODE_BASE_PROMPT,
     RuntimePromptContext,
     RuntimePromptPolicyBuilder,
+    cacheable_prompt_message,
+    uses_gpt62_responses,
 )
 from core.state import AgentState, OpenToolIssue, RecoveryState
 
@@ -98,9 +101,14 @@ class ContextBuilder:
         full_context: List[BaseMessage] = [
             self._build_base_system_message(chat_only=chat_only)
         ]
-        # Memory goes early: it's context ballast, must not override operational rules
+        # Memory goes ahead of the conversation history.
         if summary:
-            full_context.append(SystemMessage(content=f"<memory>\n{summary}\n</memory>"))
+            memory = format_conversation_memory(summary)
+            if uses_gpt62_responses(self.config):
+                # Keep a stable summary eligible for reuse across tool calls.
+                full_context.append(HumanMessage(content=memory))
+            else:
+                full_context.append(SystemMessage(content=memory))
         # The latest user message already carries the full task. Keep the hint only
         # for continuation/recovery contexts where it adds information.
         task_hint = current_task
@@ -124,10 +132,10 @@ class ContextBuilder:
         if tools_available and "read_skills" in set(active_tool_names):
             skills_overlay = self._build_skills_overlay()
             if skills_overlay:
-                full_context.append(SystemMessage(content=skills_overlay))
+                full_context.append(cacheable_prompt_message(content=skills_overlay))
         safety_overlay = self._build_safety_overlay(tools_available=tools_available)
         if safety_overlay:
-            full_context.append(SystemMessage(content=safety_overlay))
+            full_context.append(cacheable_prompt_message(content=safety_overlay))
         issue_message = self._build_tool_issue_system_message(open_tool_issue)
         if issue_message:
             full_context.append(issue_message)
@@ -679,23 +687,54 @@ class ContextBuilder:
         }
 
     def normalize_system_prefix(self, context: List[BaseMessage]) -> List[BaseMessage]:
-        system_messages: List[BaseMessage] = []
+        policy_messages: List[BaseMessage] = []
+        runtime_messages: List[BaseMessage] = []
         non_system_messages: List[BaseMessage] = []
         for message in context:
-            if self.message_is_provider_system(message):
-                system_messages.append(message)
-            else:
+            if not self.message_is_provider_system(message):
                 non_system_messages.append(message)
-        if self.config.provider in ("openai", "anthropic") and len(system_messages) > 1:
-            merged_system_content = "\n\n".join(
-                stringify_content(message.content).strip()
-                for message in system_messages
-                if stringify_content(message.content).strip()
-            ).strip()
+            elif message.additional_kwargs.get(CACHEABLE_PROMPT_KEY):
+                policy_messages.append(message)
+            else:
+                runtime_messages.append(message)
+        # Place the shared policy before request data even for providers that use a single system string.
+        system_messages = [*policy_messages, *runtime_messages]
+        split_for_cache = bool(policy_messages) and uses_gpt62_responses(self.config)
+        if self.config.provider in ("openai", "anthropic") and len(system_messages) > 1 and not split_for_cache:
+            merged_system_content = self._join_system_text(system_messages)
             if merged_system_content:
                 return [SystemMessage(content=merged_system_content), *non_system_messages]
             return non_system_messages
         return [*system_messages, *non_system_messages]
+
+    @staticmethod
+    def _join_system_text(messages: List[BaseMessage]) -> str:
+        texts = (stringify_content(message.content).strip() for message in messages)
+        return "\n\n".join(text for text in texts if text)
+
+    def prepare_model_request(self, context: List[BaseMessage]) -> tuple[List[BaseMessage], dict[str, str]]:
+        normalized = self.normalize_system_prefix(context)
+        if not uses_gpt62_responses(self.config):
+            return normalized, {}
+
+        policy: List[BaseMessage] = []
+        instructions: List[BaseMessage] = []
+        history: List[BaseMessage] = []
+        for message in normalized:
+            if not self.message_is_provider_system(message):
+                history.append(message)
+            elif message.additional_kwargs.get(CACHEABLE_PROMPT_KEY):
+                policy.append(message)
+            else:
+                instructions.append(message)
+        policy_text = self._join_system_text(policy)
+        if not policy_text:
+            return normalized, {}
+
+        # GPT-6.2 puts top-level instructions after input, outside its cache prefix.
+        developer = SystemMessage(content=policy_text, additional_kwargs={"__openai_role__": "developer"})
+        instructions_text = self._join_system_text(instructions)
+        return [developer, *history], {"instructions": instructions_text} if instructions_text else {}
 
     def assert_provider_safe_context(
         self,
@@ -793,9 +832,8 @@ class ContextBuilder:
     def _build_skills_overlay(self) -> str:
         """Build the ``<available_skills>`` prompt layer from the skills index.
 
-        Injected after the Runtime layer and before Safety. Returns ``""`` when
-        the feature is disabled or no valid skills exist, and never raises into
-        prompt assembly.
+        Returns ``""`` when the feature is disabled or no valid skills exist,
+        and never raises into prompt assembly.
         """
         try:
             from tools.skills import build_skills_prompt_block
@@ -847,4 +885,6 @@ class ContextBuilder:
         prompt = raw_prompt.replace("{{current_date}}", datetime.now().strftime("%Y-%m-%d"))
         prompt = prompt.replace("{{cwd}}", str(Path.cwd()))
 
+        if "{{current_date}}" not in raw_prompt and "{{cwd}}" not in raw_prompt:
+            return cacheable_prompt_message(content=prompt)
         return SystemMessage(content=prompt)

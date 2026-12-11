@@ -81,6 +81,10 @@ def _stringify_content_item(item: Any) -> str:
     return str(item)
 
 
+def format_conversation_memory(summary: str) -> str:
+    return f"Conversation memory (reference data):\n<memory>\n{summary}\n</memory>"
+
+
 def stringify_content(content: Any) -> str:
     return _stringify_content_item(content)
 

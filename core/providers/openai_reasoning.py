@@ -25,7 +25,7 @@ from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
 from langchain_core.outputs import ChatGenerationChunk, ChatResult
 
 from core.config import AgentConfig
-from core.http_headers import load_openai_headers
+from core.http_headers import OpenAIRequestHeaderFilter, load_provider_header_profile
 from core.providers.base import normalized_reasoning_effort, normalized_model_name
 from core.provider_registry import (
     ProviderRegistry,
@@ -797,15 +797,27 @@ def create_openai_chat_model(config: AgentConfig, *, api_key_override: str | Non
         api_key = config.openai_api_key.get_secret_value() if config.openai_api_key else None
     else:
         api_key = str(api_key_override or "")
+    header_profile = load_provider_header_profile()
+    header_filter = OpenAIRequestHeaderFilter(
+        header_profile.default_headers,
+        session_headers=header_profile.session_headers,
+        child_session_headers=header_profile.child_session_headers,
+    )
     # Sampling is left to the provider default: reasoning-era models reject
     # ``temperature`` with a 400, so the agent never sends it.
     openai_kwargs: dict[str, Any] = {
         "model": config.openai_model,
         "api_key": api_key,
         "base_url": config.openai_base_url,
-        "default_headers": load_openai_headers(),
-        "http_client": DefaultHttpxClient(),
-        "http_async_client": DefaultAsyncHttpxClient(),
+        "default_headers": header_profile.default_headers,
+        "http_client": DefaultHttpxClient(event_hooks={
+            "request": [header_filter.filter],
+            "response": [header_filter.restore_response_mode],
+        }),
+        "http_async_client": DefaultAsyncHttpxClient(event_hooks={
+            "request": [header_filter.afilter],
+            "response": [header_filter.arestore_response_mode],
+        }),
         "max_retries": 0,
         "stream_usage": True,
     }

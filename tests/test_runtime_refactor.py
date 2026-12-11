@@ -31,6 +31,7 @@ from core.multimodal import (
 )
 from core.model_profiles import ModelProfileStore
 from core.nodes import AgentNodes
+from core.providers.openai_reasoning import create_openai_chat_model
 from core.run_logger import JsonlRunLogger
 from core.session_store import SessionSnapshot, SessionStore
 from core.state import AgentState, append_transcript_messages
@@ -1089,7 +1090,10 @@ class RuntimeRefactorTests(unittest.IsolatedAsyncioTestCase):
         headers = {"User-Agent": "CustomAgent/1.0", "x-provider-header": "enabled"}
         with (
             mock.patch.dict(sys.modules, {"langchain_openai": mock.Mock(ChatOpenAI=FakeChatOpenAI)}),
-            mock.patch("core.providers.openai_reasoning.load_openai_headers", return_value=headers),
+            mock.patch(
+                "core.providers.openai_reasoning.load_provider_header_profile",
+                return_value=SimpleNamespace(default_headers=headers, session_headers={}, child_session_headers={}),
+            ),
         ):
             create_llm(
                 self._make_config(
@@ -2077,6 +2081,58 @@ class RuntimeRefactorTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("system-two", normalized[0].content)
         self.assertIsInstance(normalized[1], HumanMessage)
         self.assertEqual(normalized[1].content, "user-first")
+
+    async def test_gpt62_responses_reuses_input_prefix_across_runtime_changes(self):
+        config = self._make_config(
+            OPENAI_MODEL="gpt-6.2-sol", OPENAI_BASE_URL="https://example.com/v1", LLM_API_MODE="responses",
+        )
+        serializer = create_openai_chat_model(config)
+        self.addCleanup(serializer.root_client.close)
+        self.addAsyncCleanup(serializer.root_async_client.close)
+        payloads = []
+
+        def capture(messages, **kwargs):
+            payloads.append(serializer._get_request_payload(messages, **kwargs))
+            return AIMessage(content="ok")
+
+        llm = mock.Mock(ainvoke=mock.AsyncMock(side_effect=capture))
+        nodes = AgentNodes(config=config, llm=llm, tools=[])
+        nodes.context_builder._prompt_loader = lambda: "You are an editor. Current date: {{current_date}}."
+        history = [HumanMessage(content="Continue")]
+        extended_history = [*history, AIMessage(content="First answer."), HumanMessage(content="Continue")]
+        for summary, task, messages, locked in (
+            ("Original memory.", "Original task", history, False),
+            ("Original memory.", "Updated task", extended_history, True),
+            ("Updated memory.", "Updated task", extended_history, True),
+        ):
+            context = nodes._build_agent_context(
+                messages,
+                summary=summary,
+                current_task=task,
+                tools_available=True,
+                active_tool_names=["read_file", "edit_file", "request_user_input"],
+                open_tool_issue=None,
+                user_choice_locked=locked,
+            )
+            await nodes._invoke_llm_with_retry(llm, context)
+
+        first, second, with_updated_memory = payloads
+        self.assertEqual(second["input"][:len(first["input"])], first["input"])
+        developer, memory, user = first["input"]
+        self.assertEqual(with_updated_memory["input"][0], developer)
+        self.assertEqual(developer["role"], "developer")
+        self.assertIn("Reply in the user's language by default.", developer["content"])
+        self.assertIn("TOOL INTENT REQUIREMENT:", developer["content"])
+        self.assertNotIn("<memory>", developer["content"])
+        self.assertEqual(memory["role"], "user")
+        self.assertIn("<memory>\nOriginal memory.\n</memory>", memory["content"])
+        self.assertIn("<memory>\nUpdated memory.\n</memory>", with_updated_memory["input"][1]["content"])
+        self.assertEqual(user["role"], "user")
+        self.assertIn("You are an editor. Current date:", first["instructions"])
+        self.assertIn("Current task: Original task", first["instructions"])
+        self.assertIn("Current task: Updated task", second["instructions"])
+        self.assertIn("USER CHOICE ALREADY COLLECTED IN THIS TURN.", second["instructions"])
+        self.assertFalse(second["store"])
 
     async def test_create_checkpoint_runtime_uses_sqlite_backend_when_available(self):
         self._require_sqlite_filesystem()

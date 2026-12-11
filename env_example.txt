@@ -42,9 +42,9 @@ GEMINI_THINKING_BUDGET=4096
 # OPENAI_API_KEY=sk-REPLACE_WITH_YOUR_KEY
 # OPENAI_MODEL=gpt-4o
 # OPENAI_BASE_URL=https://api.openai.com/v1
-# HTTP-заголовки для эмуляции Codex CLI или кастомных заголовков: файл codex_headers.json в корне проекта.
+# Профиль HTTP-заголовков OpenCode для запросов к провайдеру.
 # Имя/путь файла можно переопределить (относительно корня проекта или .exe, либо абсолютный путь).
-# HEADERS_FILE=codex_headers.json
+HEADERS_FILE=headers_opencode.json
 # API mode: chat (/v1/chat/completions) or responses (/v1/responses).
 # "chat" is the default and works with all OpenAI-compatible providers.
 # "responses" enables the OpenAI Responses API (gpt-5, o-series reasoning, etc.).

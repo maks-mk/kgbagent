@@ -7,7 +7,7 @@ import json
 
 import httpx
 
-from core.http_headers import load_openai_headers
+from core.http_headers import OpenAIRequestHeaderFilter, load_openai_headers
 
 ALLOWED_FAMILIES = ("gemini", "gemma")
 EXCLUDE_KEYWORDS = (
@@ -214,10 +214,14 @@ class OpenAICompatibleModelFetcher:
             raise FetchError("Base URL is required for OpenAI-compatible model discovery.")
 
         headers = load_openai_headers()
-        headers["Authorization"] = f"Bearer {str(api_key or '').strip()}"
+        header_filter = OpenAIRequestHeaderFilter(headers)
+        request_headers = httpx.Headers(headers)
+        request_headers["Authorization"] = f"Bearer {str(api_key or '').strip()}"
         try:
-            async with httpx.AsyncClient(timeout=15.0) as client:
-                response = await client.get(f"{normalized_base_url}/models", headers=headers)
+            async with httpx.AsyncClient(
+                timeout=15.0, event_hooks={"request": [header_filter.afilter]}
+            ) as client:
+                response = await client.get(f"{normalized_base_url}/models", headers=request_headers)
         except (httpx.TimeoutException, httpx.NetworkError) as exc:
             raise NetworkError("Failed to reach OpenAI-compatible models endpoint.") from exc
 

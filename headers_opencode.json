@@ -1,0 +1,17 @@
+{
+  "default_headers": {
+    "User-Agent": "opencode/latest/2.5.1/cli",
+    "x-opencode-client": "cli"
+  },
+  "session_headers": {
+    "x-opencode-session-id": "<session.id>",
+    "x-session-affinity": "<affinity>",
+    "X-Session-Id": "<affinity>",
+    "x-opencode-project": "<session.projectID>",
+    "x-opencode-session": "<affinity>"
+  },
+  "child_session_headers": {
+    "x-opencode-parent-session-id": "<session.parentID>",
+    "x-parent-session-id": "<session.parentID>"
+  }
+}

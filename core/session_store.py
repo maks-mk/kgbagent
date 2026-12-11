@@ -43,6 +43,8 @@ class SessionSnapshot:
     cache_hit_tokens: int = 0
     is_persisted: bool = True
     turn_results: dict[str, dict] = field(default_factory=dict)
+    parent_session_id: str | None = None
+    fork_source_session_id: str | None = None
 
     def touch(self) -> None:
         self.updated_at = _utc_now()
@@ -342,6 +344,8 @@ class SessionStore:
         project_path: str | Path | None = None,
         title: str = DEFAULT_CHAT_TITLE,
         persisted: bool = True,
+        parent_session_id: str | None = None,
+        fork_source_session_id: str | None = None,
     ) -> SessionSnapshot:
         session_id = uuid.uuid4().hex
         now = _utc_now()
@@ -356,4 +360,6 @@ class SessionStore:
             title=str(title or DEFAULT_CHAT_TITLE).strip() or DEFAULT_CHAT_TITLE,
             cache_hit_tokens=0,
             is_persisted=bool(persisted),
+            parent_session_id=parent_session_id,
+            fork_source_session_id=fork_source_session_id,
         )

@@ -9,7 +9,7 @@ from typing import Callable, List, Optional
 from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 
 from core.logging_config import SensitiveDataFilter
-from core.message_utils import is_user_turn_message, stringify_content
+from core.message_utils import format_conversation_memory, is_user_turn_message, stringify_content
 from core.tool_output_compressor import iter_diagnostic_lines
 
 
@@ -163,7 +163,7 @@ def estimate_summary_tokens(summary: str, *, model_name: str = "") -> int:
     summary_text = str(summary or "").strip()
     if not summary_text:
         return 0
-    return estimate_tokens([SystemMessage(content=f"<memory>\n{summary_text}\n</memory>")], model_name=model_name)
+    return estimate_tokens([SystemMessage(content=format_conversation_memory(summary_text))], model_name=model_name)
 
 
 _MEMORY_TRUNCATION_MARKER = "... [memory truncated]"
