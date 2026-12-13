@@ -287,6 +287,35 @@ class TranscriptHistoryTests(unittest.TestCase):
         self.assertTrue(heights)
         self.assertGreaterEqual(min(heights), before)
 
+    def test_send_scroll_waits_for_the_new_turn_layout(self):
+        from PySide6.QtTest import QTest
+
+        widget = ChatTranscriptWidget()
+        widget.resize(800, 600)
+        widget.show()
+        try:
+            widget.load_transcript({"turns": [
+                {"user_text": str(i), "blocks": [
+                    {"type": "assistant", "markdown": "wrapped text " * 100}
+                ]} for i in range(25)
+            ]})
+            QTest.qWait(200)
+            scrollbar = widget.scroll.verticalScrollBar()
+            self.assertGreater(scrollbar.maximum(), 0)
+            scrollbar.setValue(scrollbar.maximum() // 2)
+            previous_value = scrollbar.value()
+
+            turn = widget.start_turn("Latest request")
+            turn.set_status("Working...")
+            widget.notify_content_changed(force=True)
+
+            self.assertEqual(scrollbar.value(), previous_value)
+            QTest.qWait(100)
+            self.assertEqual(scrollbar.value(), scrollbar.maximum())
+        finally:
+            widget.close()
+            widget.deleteLater()
+
     def test_finishing_long_answer_settles_work_header_and_scrollbar_together(self):
         from PySide6.QtTest import QTest
 

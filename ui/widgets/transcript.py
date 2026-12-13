@@ -413,6 +413,9 @@ class ChatTranscriptWidget(QWidget):
         self._scroll_timer.setTimerType(Qt.PreciseTimer)
         self._scroll_timer.setInterval(self._FOLLOW_FRAME_MS)
         self._scroll_timer.timeout.connect(self._advance_follow)
+        self._scroll_to_bottom_timer = QTimer(self)
+        self._scroll_to_bottom_timer.setSingleShot(True)
+        self._scroll_to_bottom_timer.timeout.connect(self.scroll_to_bottom)
         self._older_turns: list[dict[str, Any]] = []
         self._history_button = None
         self._loading_history = False
@@ -468,6 +471,7 @@ class ChatTranscriptWidget(QWidget):
 
     def clear_transcript(self) -> None:
         self._scroll_timer.stop()
+        self._scroll_to_bottom_timer.stop()
         self._smooth_follow = False
         self._history_anchor_timer.stop()
         self._older_turns = []
@@ -656,7 +660,11 @@ class ChatTranscriptWidget(QWidget):
         if self._history_anchor is not None or self.scroll.verticalScrollBar().isSliderDown():
             return
         if force:
-            self.scroll_to_bottom()
+            self._scroll_timer.stop()
+            self._smooth_follow = False
+            self._auto_follow_enabled = True
+            self._scroll_to_bottom_timer.start(0)
+            self._update_jump_button()
         elif self._auto_follow_enabled:
             self._smooth_follow = True
             self._follow_scroll_range()
@@ -697,6 +705,7 @@ class ChatTranscriptWidget(QWidget):
             self._scroll_timer.stop()
 
     def scroll_to_bottom(self) -> None:
+        self._scroll_to_bottom_timer.stop()
         self._scroll_timer.stop()
         self._history_anchor = None
         self._smooth_follow = False
