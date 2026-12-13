@@ -1,0 +1,5 @@
+target/
+.env
+
+# Local MCP client configuration may contain API keys
+/mcp.json
