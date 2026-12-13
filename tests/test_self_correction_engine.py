@@ -122,6 +122,8 @@ class SelfCorrectionEngineTests(unittest.TestCase):
         self.assertEqual(plan.reason, "validation_recoverable")
         self.assertEqual(plan.suggested_tool_name, "read_file")
         self.assertIn("retry edit_file", plan.notes.lower())
+        self.assertIn("returned mismatch details", plan.notes)
+        self.assertIn("Read only missing lines", plan.notes)
 
     def test_build_repair_plan_workspace_boundary_violation_is_not_retryable(self):
         issue = {

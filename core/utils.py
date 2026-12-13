@@ -1,3 +1,7 @@
+def tool_output_truncation_marker(length: int, source: str) -> str:
+    return f"... [TRUNCATED from {length} chars | source={source}]"
+
+
 def truncate_output(text: str, limit: int, source: str = "tool") -> str:
     """
     Truncates text to the specified limit and appends a truncation message.
@@ -17,7 +21,7 @@ def truncate_output(text: str, limit: int, source: str = "tool") -> str:
     if len(text) <= limit:
         return text
 
-    marker = f"\n... [TRUNCATED from {len(text)} chars | source={source}]"
+    marker = f"\n{tool_output_truncation_marker(len(text), source)}"
     if len(marker) > limit:
         return text[:limit]
     return text[:limit - len(marker)] + marker

@@ -5,9 +5,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+from langchain_core.messages import AIMessageChunk
+
 from core.api_key_rotation import (
     ApiKeyRotationExhaustedError,
     RotatingChatModel,
+    collect_chat_stream,
 )
 from core.config import AgentConfig
 from core.model_profiles import ModelProfileStore
@@ -128,6 +131,34 @@ class ApiKeyRotationTests(unittest.TestCase):
 
         self.assertEqual(response.content, "success-from-sk-2")
         self.assertEqual(calls, ["sk-1", "sk-2"])
+        self.assertEqual(store.load()["profiles"][0]["api_key_index"], 1)
+
+    def test_stream_collection_restarts_on_the_next_key_after_a_partial_reply(self):
+        profile_path = self._tmpdir / "config.json"
+        store = self._store(profile_path)
+        calls = []
+
+        def factory(_config, *, api_key_override=None):
+            async def stream(_prompt, **kwargs):
+                calls.append((api_key_override, kwargs))
+                if api_key_override == "sk-1":
+                    yield AIMessageChunk(content="Discarded partial response ")
+                    raise _FakeProviderError("429 Too Many Requests", status_code=429)
+                yield AIMessageChunk(content="Apache ")
+                yield AIMessageChunk(content="setup")
+
+            return SimpleNamespace(astream=stream)
+
+        model = RotatingChatModel(
+            config=self._config(profile_path),
+            profile_id="gpt-4o",
+            profile_store_path=profile_path,
+            llm_factory=factory,
+        )
+        response = asyncio.run(collect_chat_stream(model, "hello", reasoning_effort="low"))
+
+        self.assertEqual(response.content, "Apache setup")
+        self.assertEqual(calls, [("sk-1", {"reasoning_effort": "low"}), ("sk-2", {"reasoning_effort": "low"})])
         self.assertEqual(store.load()["profiles"][0]["api_key_index"], 1)
 
     def test_call_overrides_survive_key_rotation_without_affecting_next_call(self):

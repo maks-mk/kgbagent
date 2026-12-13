@@ -5,7 +5,21 @@ from typing import Any
 
 from langchain_core.messages import ToolMessage
 
+from core.diff_utils import iter_fenced_diffs
 from core.tool_args import canonicalize_tool_args
+
+
+def extract_tool_diff_payload(content: str) -> dict[str, Any]:
+    diffs = list(iter_fenced_diffs(content))
+    if not diffs:
+        return {"diff": "", "diff_blocks": []}
+    first = diffs[0]
+    return {
+        "diff": first.text,
+        "diff_blocks": [diff.text for diff in diffs],
+        "diff_totals": first.totals,
+        "diff_truncated": first.truncated,
+    }
 
 
 def extract_read_images(content: Any) -> list[dict[str, Any]]:

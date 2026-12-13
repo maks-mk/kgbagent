@@ -3,8 +3,9 @@ from __future__ import annotations
 import inspect
 import logging
 import re
+from contextlib import aclosing
 from pathlib import Path
-from typing import Any, Callable, Sequence
+from typing import Any, Awaitable, Callable, Sequence
 from urllib.parse import urlsplit
 
 from langgraph.config import get_stream_writer
@@ -403,12 +404,15 @@ class RotatingChatModel:
         )
 
     async def ainvoke(self, input: Any, **kwargs: Any) -> Any:
+        return await self._invoke_with_key_rotation(lambda model: model.ainvoke(input, **kwargs))
+
+    async def _invoke_with_key_rotation(self, invoke: Callable[[Any], Awaitable[Any]]) -> Any:
         state = self._profile_store.get_api_key_state(self._profile_id)
         api_keys = list(state.get("api_keys") or [])
 
         # Пул ключей не задан — работаем с дефолтным ключом из конфига.
         if not api_keys:
-            return await self._build_model(self._initial_api_key()).ainvoke(input, **kwargs)
+            return await invoke(self._build_model(self._initial_api_key()))
 
         start_index = int(state.get("api_key_index") or 0)
         total = len(api_keys)
@@ -424,7 +428,7 @@ class RotatingChatModel:
             )
 
             try:
-                result = await self._build_model(active_key).ainvoke(input, **kwargs)
+                result = await invoke(self._build_model(active_key))
                 # Успех — индекс уже был сдвинут при предыдущих ошибках,
                 # следующий вызов начнёт с текущего рабочего ключа.
                 return result
@@ -578,3 +582,17 @@ class RotatingChatModel:
         if provider == "anthropic":
             return str(getattr(self._config, "anthropic_model", "") or self._profile_id or "model")
         return str(getattr(self._config, "openai_model", "") or self._profile_id or "model")
+
+
+async def collect_chat_stream(llm: Any, input: Any, **kwargs: Any) -> Any:
+    """Collect a complete streamed reply, starting over if the API key rotates."""
+    async def collect(model: Any) -> Any:
+        response = None
+        async with aclosing(model.astream(input, **kwargs)) as stream:
+            async for chunk in stream:
+                response = chunk if response is None else response + chunk
+        return response
+
+    if isinstance(llm, RotatingChatModel):
+        return await llm._invoke_with_key_rotation(collect)
+    return await collect(llm)

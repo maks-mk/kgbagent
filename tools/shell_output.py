@@ -2,7 +2,7 @@
 
 Inline text keeps the head+tail shape cli_exec always returned, while the
 complete stream is mirrored into ``<workspace>/.agent_state/cli_exec`` as soon
-as it outgrows ``max_raw_tool_output``.  The model then receives a
+as it outgrows ``max_tool_output``. The model then receives a
 ``<persisted-output>`` envelope pointing at the artifact, so oversized output is
 no longer silently lost.  Persistence policy and envelope wording follow ZCode's
 Bash tool (``.bash_tool/bash_tool/streams.py``, ``model_content.py``).
@@ -193,6 +193,20 @@ def is_persisted_output(content: str) -> bool:
     return text.startswith(PERSISTED_OUTPUT_OPEN_TAG) and PERSISTED_OUTPUT_CLOSE_TAG in text
 
 
+def split_persisted_output(content: str) -> tuple[str, str, str]:
+    """Keep the artifact reference outside compression of the command output."""
+    end = "\n" + PERSISTED_OUTPUT_CLOSE_TAG
+    if content.startswith(PERSISTED_OUTPUT_OPEN_TAG + "\n") and content.endswith(end):
+        header, separator, body = content[:-len(end)].partition("\n\n")
+        if separator and header.endswith(_READ_HINT):
+            return header + separator, body, end
+    if content.startswith("ERROR[") and content.endswith(_READ_HINT):
+        body, separator, pointer = content.rpartition("\nFull output saved to: ")
+        if separator:
+            return "", body, separator + pointer
+    return "", content, ""
+
+
 def format_persisted_output_pointer(
     *,
     original_chars: int,
@@ -268,7 +282,7 @@ class ShellOutputCapture:
     """Bound inline memory per stream while mirroring everything to an artifact.
 
     The artifact is opened lazily on the first chunk that pushes the combined
-    output above ``inline_limit``; chunks seen before that point are replayed
+    output above ``persist_after`` (defaults to ``inline_limit``). Earlier chunks are replayed
     from a bounded history, so the file always starts at the beginning of the
     command output while tiny outputs never create a file at all.
     """
@@ -277,11 +291,13 @@ class ShellOutputCapture:
         self,
         *,
         inline_limit: int,
+        persist_after: Optional[int] = None,
         artifact_directory: Optional[Path] = None,
         max_persisted_chars: int = DEFAULT_MAX_PERSISTED_CHARS,
         keep_artifacts: int = DEFAULT_KEEP_ARTIFACTS,
     ) -> None:
         self.inline_limit = max(0, int(inline_limit))
+        self.persist_after = self.inline_limit if persist_after is None else min(self.inline_limit, max(0, persist_after))
         self.artifact_directory = artifact_directory
         self.max_persisted_chars = max(0, int(max_persisted_chars))
         self.keep_artifacts = max(1, int(keep_artifacts))
@@ -317,7 +333,7 @@ class ShellOutputCapture:
         if self._history is None:
             self._write(text)
             return
-        if self.total_chars <= self.inline_limit:
+        if self.total_chars <= self.persist_after:
             self._history.append(text)
             return
         self._replay_history()

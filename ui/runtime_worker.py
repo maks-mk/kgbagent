@@ -353,7 +353,7 @@ class AgentRunWorker(QObject):
     ) -> None:
         result = {"outcome": outcome, "duration": self._active_run_elapsed_seconds, "has_final_answer": has_final_answer}
         turn_id = self._active_turn_id
-        if outcome == "failed" and turn_id and not self._active_turn_has_progress:
+        if outcome in {"failed", "stopped"} and turn_id and not self._active_turn_has_progress:
             result["retry_in_composer"] = True
         if stats:
             result["stats"] = stats
@@ -1545,7 +1545,9 @@ class AgentRuntimeController(QObject):
             "outcome": "stopped", "has_final_answer": False, "forced": True,
             "message": "Stopped by user. The provider did not respond to cancellation, so the runtime worker was restarted.",
         }
-        self.event_emitted.emit(StreamEvent("run_failed", result))
+        if turn_id and not getattr(worker, "_active_turn_has_progress", False):
+            result["retry_in_composer"] = True
+        self.event_emitted.emit(StreamEvent("run_failed", {**result, "turn_id": turn_id}))
         self._worker_busy = False
         self.busy_changed.emit(False)
         self._stop_worker_thread(force=True)

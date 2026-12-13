@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, ToolMessage
+from core.api_key_rotation import collect_chat_stream
 from core.config import AgentConfig
 from core.constants import AGENT_VERSION
 from core.message_utils import is_tool_message_error, stringify_content, strip_inline_thought_blocks, visible_text_content
@@ -24,7 +25,7 @@ from core.summarize_policy import summary_progress_payload, token_model_name
 from core.text_utils import build_mcp_tool_ui_labels, build_tool_ui_labels, format_tool_output, prepare_markdown_for_render
 from core.tool_args import canonicalize_tool_args
 from core.tool_policy import ToolMetadata
-from ui.tool_message_utils import extract_read_images, extract_tool_args
+from ui.tool_message_utils import extract_read_images, extract_tool_args, extract_tool_diff_payload
 from ui.visibility import get_internal_ui_notice, is_hidden_internal_message, is_terminal_handoff
 
 APPROVAL_MODE_PROMPT = "prompt"
@@ -62,7 +63,6 @@ _TITLE_REJECT_PREFIX_RE = re.compile(
     r")\b",
     re.IGNORECASE,
 )
-DIFF_BLOCK_RE = re.compile(r"```diff\r?\n(.*?)```", re.DOTALL)
 
 
 @dataclass(frozen=True)
@@ -456,7 +456,7 @@ async def generate_chat_title_with_llm(
     for attempt in range(1, CHAT_TITLE_LLM_ATTEMPTS + 1):
         try:
             response = await asyncio.wait_for(
-                llm.ainvoke(prompt, **call_kwargs),
+                collect_chat_stream(llm, prompt, **call_kwargs),
                 timeout=CHAT_TITLE_LLM_TIMEOUT_SECONDS,
             )
             value = getattr(response, "content", response)
@@ -559,11 +559,6 @@ def _extract_ai_text(message: AIMessage | AIMessageChunk) -> str:
 
 
 
-def _diff_from_tool_content(content: str) -> str:
-    match = DIFF_BLOCK_RE.search(content or "")
-    return match.group(1).strip() if match else ""
-
-
 def build_transcript_payload(
     state_values: dict[str, Any] | None,
     *,
@@ -604,6 +599,7 @@ def build_transcript_payload(
                     "text": text,
                     "attachments": attachments,
                     "message": result.get("message", ""),
+                    "outcome": result.get("outcome", "failed"),
                 }
                 continue
             retry_draft = None
@@ -715,7 +711,7 @@ def build_transcript_payload(
                         "content": content,
                         "is_error": is_error,
                         "duration": None,
-                        "diff": _diff_from_tool_content(content),
+                        **extract_tool_diff_payload(content),
                         **({"images": images} if images else {}),
                     },
                 }

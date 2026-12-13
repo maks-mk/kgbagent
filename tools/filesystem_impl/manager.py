@@ -11,7 +11,7 @@ from core.safety_policy import SafetyPolicy
 from core.utils import truncate_output
 from tools.skills import resolve_skill_file
 
-from .editing import edit_text_file
+from .editing import edit_text_file, truncate_edit_result
 from .pathing import (
     atomic_write_text,
     count_file_lines,
@@ -57,8 +57,12 @@ class FilesystemManager:
     def _tool_limit(self) -> int:
         return self.safety_policy.max_tool_output if self.safety_policy else 5000
 
+    def _read_limit(self) -> int:
+        return self.safety_policy.read_output_limit if self.safety_policy else self._tool_limit()
+
     def _truncate(self, output: str, source: str = "filesystem") -> str:
-        return truncate_output(output, self._tool_limit(), source=source)
+        budget = self._read_limit() if source == "read_file" else self._tool_limit()
+        return truncate_output(output, budget, source=source)
 
     def delete_file(self, path: str) -> str:
         try:
@@ -93,7 +97,10 @@ class FilesystemManager:
         except Exception as exc:
             return format_error(ErrorType.EXECUTION, str(exc))
 
-    def _read_file_page(self, path: str, offset: int, limit: int, show_line_numbers: bool, char_budget: int, *, skill: str | None = None) -> dict:
+    def _read_file_page(
+        self, path: str, offset: int, limit: int, show_line_numbers: bool, char_budget: int,
+        *, skill: str | None = None, line_counts: dict | None = None,
+    ) -> dict:
         """Read a bounded page; metadata is kept separate so truncation cannot hide it."""
         try:
             if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
@@ -114,7 +121,14 @@ class FilesystemManager:
                 return {"error": format_error(ErrorType.LIMIT_EXCEEDED, f"File is too large ({stats.st_size} bytes). Max: {max_size}.")}
             if self._is_binary(target):
                 raise ValueError("File binary or unknown encoding.")
-            total_lines = self._count_lines(target)
+            # Reuse full UTF-8 validation and line counting only within this call.
+            key = (target, stats.st_ino, stats.st_mtime_ns, stats.st_size)
+            if line_counts is None:
+                total_lines = self._count_lines(target)
+            else:
+                if key not in line_counts:
+                    line_counts[key] = self._count_lines(target)
+                total_lines = line_counts[key]
             if offset >= total_lines and total_lines > 0:
                 raise ValueError(f"Line offset {offset} exceeds file length ({total_lines} lines).")
             policy_limit = self.safety_policy.max_read_lines if self.safety_policy else DEFAULT_READ_LIMIT
@@ -153,7 +167,7 @@ class FilesystemManager:
 
 
     def read_file(self, path: str, offset: int = 0, limit: int = DEFAULT_READ_LIMIT, show_line_numbers: bool = False, *, skill: str | None = None) -> str:
-        budget = max(0, self._tool_limit())
+        budget = max(0, self._read_limit())
         page = self._read_file_page(path, offset, limit, show_line_numbers, budget, skill=skill)
         if "error" in page:
             return self._truncate(page["error"], source="read_file")
@@ -161,21 +175,27 @@ class FilesystemManager:
             message = "System reminder: File exists but has empty contents."
             if len(message) <= budget:
                 return message
-            return self._truncate(format_error(ErrorType.LIMIT_EXCEEDED, "Increase max_tool_output."), source="read_file")
+            return self._truncate(format_error(ErrorType.LIMIT_EXCEEDED, "Increase MAX_READ_CHARS."), source="read_file")
 
         def footer() -> str:
             metadata = ""
             if page["truncated_line"]:
                 metadata += (f"\n\n[TRUNCATED LINE] Line {offset + 1}: only its prefix is shown. "
                              "The remainder of this line is omitted; use cli_exec to read character "
-                             "ranges or increase max_tool_output.")
+                             "ranges or increase MAX_READ_CHARS.")
             end_index = page["end"]
             if page["total"] > end_index:
                 scope = f", skill={skill!r}" if skill is not None else ""
+                if not page["truncated_line"] and page["lines_read"] == limit:
+                    next_range = f"path={path!r}{scope}, offset={end_index}" if scope else f"offset={end_index}"
+                    return (f"\n\n[RANGE COMPLETE] Lines {offset + 1}-{end_index} of {page['total']}. "
+                            f"Next {next_range} if needed.")
+                remaining = limit - page["lines_read"]
+                next_limit = remaining if 0 < remaining and limit < DEFAULT_READ_LIMIT else page["limit"]
                 metadata += (f"\n\n[TRUNCATED] Showing lines {offset + 1}-{end_index} of {page['total']} "
                              f"({page['size']} bytes total). "
                              f"To continue: read_file(path={path!r}{scope}, offset={end_index}, "
-                             f"limit={page['limit']}, show_line_numbers={show_line_numbers})")
+                             f"limit={next_limit}, show_line_numbers={show_line_numbers})")
             elif (offset or show_line_numbers) and not page["truncated_line"]:
                 metadata += f"\n\n[EOF] Lines {offset + 1}-{end_index} of {page['total']} ({page['size']} bytes)."
             return metadata
@@ -193,7 +213,7 @@ class FilesystemManager:
                 metadata = footer()
                 allowance = budget - len(metadata)
                 if allowance < 1:
-                    return self._truncate(format_error(ErrorType.LIMIT_EXCEEDED, "Increase max_tool_output to retain read metadata."), source="read_file")
+                    return self._truncate(format_error(ErrorType.LIMIT_EXCEEDED, "Increase MAX_READ_CHARS to retain read metadata."), source="read_file")
                 content = content[:allowance]
             metadata = footer()
         return content + metadata
@@ -218,80 +238,135 @@ class FilesystemManager:
                     return self._truncate(format_error(ErrorType.VALIDATION, f"Request {index}: skill must be a non-empty name."), source="read_file")
                 label += f", skill={json.dumps(skill, ensure_ascii=False)}"
             labels.append(label)
-        # Reserve headers, errors, totals, and continuation for every item, before IO.
-        numeric_width = len(str(self.safety_policy.max_file_size if self.safety_policy else DEFAULT_MAX_FILE_SIZE))
+        # Bound candidate pages independently, then share space using actual
+        # demand. A short last request can free space for the first one.
+        budget = self._read_limit()
+        line_budget = min(limit, self.safety_policy.max_read_lines if self.safety_policy else DEFAULT_READ_LIMIT)
         reserves = [
-            400 + 2 * len(label) + 3 * numeric_width
-            + sum(len(str(request.get(key, 0))) for key in ("offset", "limit") if isinstance(request.get(key, 0), int))
-            for request, label in zip(requests, labels)
+            280 + 2 * len(label) + sum(len(str(req.get(k, 0))) for k in ("offset", "limit") if isinstance(req.get(k, 0), int))
+            for req, label in zip(requests, labels)
         ]
-        remaining_chars = self._tool_limit() - sum(reserves) - 200
-        if remaining_chars < len(requests):
-            return self._truncate(format_error(ErrorType.LIMIT_EXCEEDED, "Batch metadata exceeds max_tool_output; use fewer requests or shorter paths."), source="read_file")
-        remaining_lines = min(limit, self.safety_policy.max_read_lines if self.safety_policy else DEFAULT_READ_LIMIT)
-        parts = []
+        remaining_chars = budget - sum(reserves) - 120 - 2 * len(requests)
+        if remaining_chars < 0:
+            return self._truncate(format_error(ErrorType.LIMIT_EXCEEDED, "Batch metadata exceeds MAX_READ_CHARS; use fewer requests or shorter paths."), source="read_file")
+
+        pages = []
         failures = []
-        incomplete = False
-        for index, (request, label) in enumerate(zip(requests, labels), 1):
-            offset = request.get("offset", 0)
-            limit = request.get("limit", DEFAULT_READ_LIMIT)
-            numbered = request.get("show_line_numbers", False)
-            pending = len(requests) - index + 1
-            allowance = remaining_chars // pending
-            line_allowance = remaining_lines // pending
-            header = f"--- Request {index}: path={label} ---\n"
-            if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
-                page = {"error": format_error(ErrorType.VALIDATION, "offset must be a non-negative integer.")}
-            elif not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
-                page = {"error": format_error(ErrorType.VALIDATION, "limit must be a positive integer.")}
-            elif not isinstance(numbered, bool):
-                page = {"error": format_error(ErrorType.VALIDATION, "show_line_numbers must be a boolean.")}
-            elif allowance < 1 or line_allowance < 1:
-                incomplete = True
-                parts.append(header + f"status=SKIPPED; shared budget exhausted. Retry read_file(path={label}, offset={offset})."
-                             + f"\n--- End request {index} ---")
-                continue
-            else:
-                page = self._read_file_page(request["path"], offset, min(limit, line_allowance), numbered, allowance, skill=request.get("skill"))
+        line_counts = {}
+        for request in requests:
+            item_limit = request.get("limit", DEFAULT_READ_LIMIT)
+            if isinstance(item_limit, int) and not isinstance(item_limit, bool) and item_limit > 0:
+                item_limit = min(item_limit, line_budget)
+            page = self._read_file_page(
+                request["path"], request.get("offset", 0), item_limit,
+                request.get("show_line_numbers", False), budget,
+                skill=request.get("skill"), line_counts=line_counts,
+            )
             if "error" in page:
-                error = page["error"]
-                failures.append(error.split("]: ", 1)[0].removeprefix("ERROR["))
-                # Bound the whole error item, including its truncation marker and footer.
-                prefix = header + "status=ERROR\n"
-                footer = f"\n--- End request {index} ---"
-                error_budget = reserves[index - 1] - len(prefix) - len(footer)
-                if len(error) > error_budget:
-                    marker = "... [TRUNCATED ERROR]"
-                    error = error[:error_budget - len(marker)] + marker
-                parts.append(prefix + error + footer)
-                continue
-            remaining_lines -= page["lines_read"]
-            remaining_chars -= len(page["content"])
-            partial = page["truncated_line"] or page["end"] < page["total"]
-            incomplete |= partial
-            status = "TRUNCATED" if partial else "OK"
-            metadata = (f"status={status}; lines={offset + 1 if page['total'] else 0}-{page['end']} "
-                        f"of {page['total']}; bytes={page['size']}\n")
-            footer = ""
-            if page["truncated_line"]:
-                footer += (f"\n[TRUNCATED LINE] Line {offset + 1}: prefix only; its remainder is omitted. "
-                           "Read character ranges with cli_exec or increase max_tool_output.")
-            if page["end"] < page["total"]:
-                footer += (f"\nTo continue: read_file(path={label}, offset={page['end']}, "
-                           f"limit={limit}, show_line_numbers={numbered})")
-            body = page["content"] if page["size"] else "System reminder: File exists but has empty contents."
-            parts.append(header + metadata + body + footer + f"\n--- End request {index} ---")
+                failures.append(page["error"].split("]: ", 1)[0].removeprefix("ERROR["))
+            pages.append(page)
+
+        remaining_lines = line_budget
+        parts = []
+        for i, page in enumerate(pages):
+            pending = len(pages) - i
+            share = reserves[i] + remaining_chars // pending
+            line_share = (remaining_lines + pending - 1) // pending
+            part = self._batch_part(i + 1, requests[i], labels[i], page, share, line_share)
+            parts.append(part)
+            remaining_chars += reserves[i] - len(part[0])
+            remaining_lines -= part[1]
+
+        # Reclaim unused shares in memory. A later item can release space
+        # for an earlier one. Repeat only when the set still needing space
+        # shrinks, so even the worst case is bounded by the batch size.
+        pending = [i for i, (_, _, partial) in enumerate(parts) if partial]
+        while pending and (remaining_chars > 0 or remaining_lines > 0):
+            for position, i in enumerate(pending):
+                body, count, _ = parts[i]
+                left = len(pending) - position
+                share = len(body) + remaining_chars // left
+                lines = count + (remaining_lines + left - 1) // left
+                part = self._batch_part(i + 1, requests[i], labels[i], pages[i], share, lines)
+                remaining_chars += len(body) - len(part[0])
+                remaining_lines += count - part[1]
+                parts[i] = part
+            still_partial = [i for i in pending if parts[i][2]]
+            if len(still_partial) == len(pending):
+                break
+            pending = still_partial
+
         if failures:
-            # Preserve existing result parsing: partial failures are not reported as success.
             error_type = failures[0] if len(set(failures)) == 1 else ErrorType.EXECUTION
             summary = format_error(error_type, f"Batch read: {len(failures)} of {len(requests)} requests failed; successful pages follow.")
         else:
+            incomplete = any(partial for _, _, partial in parts)
             summary = f"Batch read: {'TRUNCATED' if incomplete else 'OK'}; {len(requests)} request(s)."
-        output = summary + "\n\n" + "\n\n".join(parts)
-        if len(output) > self._tool_limit():
-            return self._truncate(format_error(ErrorType.LIMIT_EXCEEDED, "Batch output metadata exceeds max_tool_output; retry with fewer requests."), source="read_file")
+        output = summary + "\n\n" + "\n\n".join(body for body, _, _ in parts)
+        if len(output) > budget:
+            return self._truncate(format_error(ErrorType.LIMIT_EXCEEDED, "Batch metadata exceeds MAX_READ_CHARS; retry with fewer requests."), source="read_file")
         return output
 
+    @staticmethod
+    def _batch_part(index: int, request: dict, label: str, page: dict, chars: int, lines: int) -> tuple[str, int, bool]:
+        """Return the rendered item, number of lines consumed and whether it needs more space."""
+        header = f"--- Request {index}: path={label} ---\n"
+        footer = f"\n--- End request {index} ---"
+        if "error" in page:
+            prefix = header + "status=ERROR\n"
+            error = page["error"]
+            available = chars - len(prefix) - len(footer)
+            if len(error) > available:
+                marker = "... [TRUNCATED ERROR]"
+                error = error[:available - len(marker)] + marker
+            return prefix + error + footer, 0, False
+        if not page["size"]:
+            message = "status=OK; lines=0-0 of 0; bytes=0\nSystem reminder: File exists but has empty contents."
+            return header + message + footer, 0, False
+        offset = page["offset"]
+        requested = request.get("limit", DEFAULT_READ_LIMIT)
+        numbered = request.get("show_line_numbers", False)
+        if lines < 1:
+            message = (f"status=SKIPPED; shared budget exhausted. Retry read_file(path={label}, "
+                       f"offset={offset}, limit={requested}, show_line_numbers={numbered}).")
+            return header + message + footer, 0, True
+
+        content = page["content"]
+        count = min(lines, page["lines_read"])
+        if count < page["lines_read"]:
+            content = "\n".join(content.split("\n", count)[:count])
+        clipped = page["truncated_line"]
+        while True:
+            end = offset + count
+            more = end < page["total"]
+            partial = clipped or (more and count < requested)
+            status = "TRUNCATED" if partial else "OK"
+            prefix = (f"{header}status={status}; lines={offset + 1}-{end} "
+                      f"of {page['total']}; bytes={page['size']}\n")
+            suffix = ""
+            if clipped:
+                suffix = "\n[TRUNCATED LINE] Prefix only; remainder omitted."
+            if more and partial:
+                next_limit = requested - count if count < requested < DEFAULT_READ_LIMIT else requested
+                suffix += (f"\nTo continue: read_file(path={label}, offset={end}, "
+                           f"limit={next_limit}, show_line_numbers={numbered})")
+            elif more:
+                next_range = f"path={label}, offset={end}" if request.get("skill") else f"offset={end}"
+                suffix = f"\nRange complete. Next {next_range} if needed."
+            available = chars - len(prefix) - len(suffix) - len(footer)
+            if len(content) <= available:
+                return prefix + content + suffix + footer, count, partial
+            # Prefer whole lines. Recompute metadata after shrinking the page.
+            boundary = content.rfind("\n", 0, max(0, available + 1))
+            if boundary >= 0:
+                content = content[:boundary]
+                count = content.count("\n") + 1
+            elif not clipped:
+                content = content.partition("\n")[0]
+                count = 1
+                clipped = True
+            else:
+                return prefix + content[:max(0, available)] + suffix + footer, count, True
 
     def write_file(self, path: str, content: str) -> str:
         try:
@@ -309,10 +384,11 @@ class FilesystemManager:
         on_mismatch: str = "abort",
     ) -> str:
         try:
-            return self._truncate(edit_text_file(
+            report = edit_text_file(
                 self._resolve_path(path), path, old_string, new_string,
                 replace_all=replace_all, match_mode=match_mode, edits=edits, on_mismatch=on_mismatch,
-            ))
+            )
+            return truncate_edit_result(report, self._tool_limit())
         except ValueError as exc:
             return format_error(ErrorType.VALIDATION, str(exc))
         except Exception as exc:

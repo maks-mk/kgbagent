@@ -3,6 +3,7 @@ import shutil
 import time
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import mock
 
@@ -14,14 +15,16 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QCheckBox, QLabel, QFrame, QMessageBox, QPushButton, QSizePolicy, QToolBar, QToolButton, QWidget
 
 import qtawesome as qta
-from langchain_core.messages import AIMessageChunk, ToolMessage
+from langchain_core.messages import AIMessageChunk, HumanMessage, ToolMessage
 
 import main as agent_cli
 from core.model_fetcher import ModelEntry
 from core.text_utils import prepare_markdown_for_render, split_markdown_segments
 from core.model_profiles import normalize_profiles_payload
 from core.tool_policy import ToolMetadata
+from tools.filesystem_impl.manager import FilesystemManager
 from ui.runtime import build_runtime_snapshot, summarize_approval_request
+from ui.runtime_payloads import build_transcript_payload
 from ui.runtime_worker import AgentRunWorker, AgentRuntimeController
 from ui.streaming import StreamEvent, StreamProcessor
 from ui.theme import ACCENT, BORDER, ERROR_RED, FILENAME_BLUE, SUCCESS_GREEN, SURFACE_BG, SURFACE_CARD, SURFACE_DIALOG, TEXT_ERROR, TEXT_MUTED, TEXT_PRIMARY, TEXT_WARNING, build_stylesheet
@@ -169,13 +172,16 @@ class RuntimeControllerStopTests(unittest.TestCase):
             controller._worker_busy = True
             controller._disconnect_worker_thread()
             controller._thread = SimpleNamespace(isRunning=lambda: True)
-            controller._worker = SimpleNamespace()
+            controller._worker = SimpleNamespace(_active_turn_id="stopped-turn", _active_turn_has_progress=False)
             controller._stop_worker_thread = mock.Mock()
             controller._start_worker_thread = mock.Mock()
 
             controller._force_stop_hung_worker()
 
             self.assertTrue(any(event.type == "run_failed" and event.payload.get("forced") for event in events))
+            failure = next(event.payload for event in events if event.type == "run_failed")
+            self.assertEqual(failure["turn_id"], "stopped-turn")
+            self.assertTrue(failure["retry_in_composer"])
             self.assertIn(False, busy_values)
             controller._stop_worker_thread.assert_called_once_with(force=True)
             controller._start_worker_thread.assert_called_once()
@@ -979,18 +985,18 @@ class GuiUxTests(unittest.TestCase):
         self.assertFalse(status_widget.spinner.is_spinning())
         self.assertFalse(status_widget.spinner._timer.isActive())
 
-    def test_user_cancel_does_not_render_canceled_notice_in_transcript(self):
-        self.window._handle_initialized(self._snapshot_payload())
-        self.window._handle_event(StreamEvent("run_started", {"text": "Останови"}))
+    def test_user_cancel_returns_unstarted_request_to_composer(self):
+        self._show_ready_window()
+        self.window._handle_event(StreamEvent("run_started", {"text": "Останови", "turn_id": "cancelled-turn"}))
 
-        self.window._handle_event(StreamEvent("run_failed", {"message": "Cancelled"}))
-        self._process_events()
+        self.window._handle_event(StreamEvent("run_failed", {
+            "message": "Cancelled", "turn_id": "cancelled-turn", "retry_in_composer": True,
+        }))
 
-        self.assertIsNotNone(self.window.current_turn)
-        self.assertEqual(self.window.current_turn.block_kinds(), ["user"])
-        rendered_labels = [label.text() for label in self.window.current_turn.findChildren(QLabel)]
-        self.assertNotIn("Canceled", rendered_labels)
-        self.assertNotIn("Cancelled", rendered_labels)
+        self.assertIsNone(self.window.current_turn)
+        self.assertIsNone(self.window.transcript.last_turn())
+        self.assertEqual(self.window.composer.toPlainText(), "Останови")
+        self.assertEqual(self.window.composer_notice_label.text(), "")
         self.assertIn("stopped", self.window.statusBar().currentMessage().lower())
 
     def _press_composer_key(self, key: int, text: str = "", modifiers: Qt.KeyboardModifier = Qt.NoModifier):
@@ -3078,6 +3084,55 @@ class GuiUxTests(unittest.TestCase):
         self.assertTrue(tool_card.args_container.isHidden())
         self.assertFalse(tool_card.diff_section.content_container.isHidden())
 
+    def test_long_edits_render_diffs_and_counts_live_and_after_restore(self):
+        before = "-- old_marker\n" + "".join(f"old_value_{index} = {index}\n" for index in range(47))
+        after = '++ new_marker\nexample = "```"\n' + "".join(f"new_value_{index} = {'x' * 90!r}\n" for index in range(278))
+        with TemporaryDirectory() as directory:
+            target = Path(directory) / "sample.py"
+            target.write_bytes(before.encode())
+            output = FilesystemManager(directory).edit_file(target.name, before, after)
+            self.assertEqual(target.read_bytes(), after.encode())
+        self.assertLessEqual(len(output), 5000)
+        self.assertIn("\n```\n... [TRUNCATED", output)
+
+        legacy = (
+            "Success: File edited.\r\n\r\nDiff:\r\n```diff\r\n"
+            "--- a/sample.py\r\n+++ b/sample.py\r\n@@ -1,48 +1,280 @@\r\n"
+            "--- old_marker\r\n+++ new_marker\r\n... [TRUNCATED from 30000 chars | source=filesystem]"
+        )
+        for content, counts, notice in (
+            (output, "+280 -48", "Diff preview truncated."),
+            (legacy, "+1… -1…", "Diff preview truncated. Counts show visible lines."),
+        ):
+            message = ToolMessage(
+                content=content, name="edit_file", tool_call_id="edit-sample",
+                additional_kwargs={"tool_args": {"path": "sample.py"}},
+            )
+            events = []
+            StreamProcessor(events.append)._handle_tool_result(message)
+            live = next(event.payload for event in events if event.type == "tool_finished")
+            transcript = build_transcript_payload({"messages": [HumanMessage(content="Edit the sample"), message]})
+            restored = next(block["payload"] for block in transcript["turns"][0]["blocks"] if block["type"] == "tool")
+
+            for source, payload in (("live", live), ("restored", restored)):
+                with self.subTest(counts=counts, source=source):
+                    card = ToolCardWidget(payload)
+                    try:
+                        card.finish(payload)
+                        card.tool_button.click()
+                        self.assertEqual(card.action_label.full_text(), f"Edited sample.py {counts}")
+                        self.assertTrue(card.args_container.isHidden())
+                        panel = card.diff_section.content
+                        self.assertIsInstance(panel, DiffBlockWidget)
+                        self.assertEqual(panel.notice_label.text(), notice)
+                        self.assertIn(" + ++ new_marker", panel.editor.toPlainText())
+                        self.assertIn(" - -- old_marker", panel.editor.toPlainText())
+                        self.assertNotIn("[TRUNCATED", panel.editor.toPlainText())
+                        colors = {selection.format.background().color().name() for selection in panel.editor.extraSelections()}
+                        self.assertEqual(colors, {"#1e3425", "#472b2b"})
+                    finally:
+                        card.deleteLater()
+
     def test_partial_edit_shows_one_diff_panel_and_groups_identical_reasons(self):
         card = ToolCardWidget({"name": "edit_file", "args": {"path": "demo.txt"}})
         try:
@@ -4311,6 +4366,62 @@ class GuiUxTests(unittest.TestCase):
             self.assertEqual(window.composer_notice_label.text(), f"Insufficient balance ({index})")
 
         self.assertEqual(len(self.controller.start_calls), 2)
+
+    def test_early_stops_restore_text_and_attachments_without_transcript_notices(self):
+        self._show_ready_window()
+        window = self.window
+        window.composer.setPlainText("Inspect the build")
+        window._composer_state.append_draft_image_attachments([{"id": "capture", "path": "capture.png"}])
+        for forced in (False, True):
+            with self.subTest(forced=forced):
+                window._submit_request()
+                request = self.controller.start_calls[-1]
+                turn_id = f"stopped-{forced}"
+                self.controller.busy_changed.emit(True)
+                window._handle_event(StreamEvent("run_started", {**request, "turn_id": turn_id}))
+                window._handle_event(StreamEvent("run_failed", {
+                    "message": "Stopped by user.", "outcome": "stopped", "forced": forced,
+                    "retry_in_composer": True, "turn_id": turn_id,
+                }))
+                self.controller.busy_changed.emit(False)
+                self.assertIsNone(window.current_turn)
+                self.assertIsNone(window.transcript.last_turn())
+                self.assertEqual(window.composer.toPlainText(), request["text"])
+                self.assertEqual(window.draft_image_attachments, request["attachments"])
+                self.assertEqual(window.composer_notice_label.text(), "")
+                self.assertTrue(window.send_button.isEnabled())
+                self.assertIn("Stopped", window.statusBar().currentMessage())
+
+    def test_stop_after_partial_answer_keeps_the_turn(self):
+        self._show_ready_window()
+        emit = self.window._handle_event
+        emit(StreamEvent("run_started", {"text": "Inspect", "turn_id": "partial-stop"}))
+        emit(StreamEvent("assistant_delta", {"full_text": "Checking the build"}))
+        turn = self.window.current_turn
+        emit(StreamEvent("run_failed", {
+            "outcome": "stopped", "message": "Stopped by user.", "turn_id": "partial-stop",
+        }))
+        self.assertIs(self.window.current_turn, turn)
+        self.assertTrue(turn.finished)
+        self.assertEqual(turn.assistant_segments[0].markdown(), "Checking the build")
+        self.assertEqual(self.window.composer.toPlainText(), "")
+
+    def test_reopened_stopped_draft_has_no_error_notice_and_preserves_existing_input(self):
+        self._show_ready_window()
+        payload = self._snapshot_payload()
+        payload["transcript"] = {"turns": [], "retry_draft": {
+            "turn_id": "stopped-1", "text": "Stopped prompt", "outcome": "stopped",
+            "message": "Stopped by user.",
+        }}
+        self.window._handle_session_changed(payload)
+        self.assertEqual(self.window.composer.toPlainText(), "Stopped prompt")
+        self.assertEqual(self.window.composer_notice_label.text(), "")
+        self.assertIsNone(self.window.transcript.last_turn())
+        self.window.composer.setPlainText("New draft")
+        payload["transcript"]["retry_draft"]["turn_id"] = "stopped-2"
+        self.window._handle_session_changed(payload)
+        self.assertEqual(self.window.composer.toPlainText(), "New draft")
+        self.assertEqual(self.window.composer_notice_label.text(), "")
 
     def test_reopened_retry_draft_does_not_overwrite_existing_input(self):
         self._show_ready_window()

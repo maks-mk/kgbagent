@@ -6431,6 +6431,28 @@ class RuntimeRefactorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([turn["user_text"] for turn in transcript["turns"]], ["Earlier request", "New request"])
         self.assertNotIn("retry_draft", transcript)
 
+    async def test_early_stop_is_saved_as_a_retry_draft(self):
+        worker, inputs, events = self._make_token_usage_worker([[asyncio.CancelledError()]])
+        await worker._start_run_async("Stopped request")
+        failure = next(event.payload for event in events if event.type == "run_failed")
+        self.assertEqual(failure["outcome"], "stopped")
+        self.assertTrue(failure["retry_in_composer"])
+        self.assertTrue(worker.current_session.turn_results[failure["turn_id"]]["retry_in_composer"])
+        transcript = build_transcript_payload(inputs[0], turn_results=worker.current_session.turn_results)
+        self.assertEqual(transcript["turns"], [])
+        self.assertEqual(transcript["retry_draft"]["text"], "Stopped request")
+        self.assertEqual(transcript["retry_draft"]["outcome"], "stopped")
+
+    async def test_stop_after_streamed_text_is_not_a_retry_draft(self):
+        worker, _, events = self._make_token_usage_worker([
+            self._token_usage_events("partial-stop", 100, 20) + [asyncio.CancelledError()],
+        ])
+        await worker._start_run_async("Inspect")
+        failure = next(event.payload for event in events if event.type == "run_failed")
+        self.assertEqual(failure["outcome"], "stopped")
+        self.assertNotIn("retry_in_composer", failure)
+        self.assertNotIn("retry_in_composer", worker.current_session.turn_results[failure["turn_id"]])
+
     async def test_failure_after_streamed_text_is_not_a_retry_draft(self):
         worker, _, events = self._make_token_usage_worker([
             self._token_usage_events("partial", 100, 20) + [ValueError("Provider disconnected")],

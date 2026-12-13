@@ -111,6 +111,51 @@ def iter_diagnostic_lines(content: str, *, include_outcomes: bool = False) -> It
         yield index, line
 
 
+_MIN_SHELL_RUN = 8
+_SHELL_COUNTER_RE = re.compile(r"[0-9]+")
+
+
+def _fold_shell_runs(content: str) -> str:
+    """Keep both ends of repeated lines or a single advancing counter."""
+    lines = content.splitlines(keepends=True)
+    if len(lines) < _MIN_SHELL_RUN:
+        return content
+
+    result = []
+    start = 0
+    while start < len(lines):
+        first = lines[start]
+        text = first.rstrip("\r\n")
+        end = start + 1
+        if not (_DIAGNOSTIC_LINE_RE.search(text) or _SUMMARY_OUTCOME_LINE_RE.search(text)):
+            while end < len(lines) and lines[end].rstrip("\r\n") == text:
+                end += 1
+            if end == start + 1 and start + _MIN_SHELL_RUN <= len(lines):
+                # Only vary the first integer. A gap, different suffix or changed
+                # field stops the run, even if the lines otherwise look alike.
+                counter = _SHELL_COUNTER_RE.search(text)
+                if counter and len(counter[0]) <= 18:
+                    prefix, suffix = text[:counter.start()], text[counter.end():]
+                    number = int(counter[0])
+                    width = len(counter[0])
+                    while end < len(lines):
+                        expected = prefix + str(number + end - start).zfill(width) + suffix
+                        if lines[end].rstrip("\r\n") != expected:
+                            break
+                        end += 1
+
+        if end - start >= _MIN_SHELL_RUN:
+            kind = "identical" if lines[start + 1].rstrip("\r\n") == text else "similar"
+            marker = f"[{end - start - 2} {kind} lines omitted]" + first[len(text):]
+            if len(marker) < sum(map(len, lines[start + 1:end - 1])):
+                result.extend((first, marker, lines[end - 1]))
+                start = end
+                continue
+        result.extend(lines[start:end])
+        start = end
+    return "".join(result)
+
+
 class ToolOutputCompressor:
     """Lazily-initialised headroom wrapper with deterministic fallbacks."""
 
@@ -436,7 +481,7 @@ class ToolOutputCompressor:
             if reduced is not None:
                 return reduced
         if tool_name == "cli_exec":
-            return self._reduce_cli(content, limit=limit)
+            return self._reduce_cli(content, limit=limit, fold_runs=not is_mcp)
         if is_mcp:
             return self._middle_fit(content, limit)
         return truncate_output(content, limit, source=tool_name)
@@ -500,19 +545,28 @@ class ToolOutputCompressor:
         return separator.join(rendered)
 
     @classmethod
-    def _reduce_cli(cls, content: str, *, limit: int) -> str:
+    def _reduce_cli(cls, content: str, *, limit: int, fold_runs: bool = True) -> str:
+        original_chars = len(content)
+        if fold_runs:
+            content = _fold_shell_runs(content)
+            if len(content) <= limit:
+                return content
+        marker = (
+            f"[REDUCED shell output | {original_chars} chars | head+diagnostics+tail]\n"
+            f"... [TRUNCATED from {original_chars} chars | source=cli_exec]"
+        )
+        # The head and tail each retain at least 40% of the usable space.
+        # Don't spend the middle on diagnostic lines already visible there.
+        edge = max(0, limit - len(marker) - len("[diagnostics]\n[tail]\n") - 3) * 2 // 5
+        seen = {line.strip() for line in content[:edge].splitlines()[:-1]}
+        if edge:
+            seen.update(line.strip() for line in content[-edge:].splitlines()[1:])
         diagnostics = []
-        seen = set()
-        for _index, line in iter_diagnostic_lines(content):
+        for _index, line in iter_diagnostic_lines(content, include_outcomes=True):
             stripped = line.strip()
             if stripped and stripped not in seen:
                 seen.add(stripped)
                 diagnostics.append(stripped)
-
-        marker = (
-            f"[REDUCED shell output | {len(content)} chars | head+diagnostics+tail]\n"
-            f"... [TRUNCATED from {len(content)} chars | source=cli_exec]"
-        )
         diagnostics_text = "\n".join(diagnostics)
         diagnostics_label = "[diagnostics]\n" if diagnostics_text else ""
         tail_label = "[tail]\n"
@@ -525,6 +579,10 @@ class ToolOutputCompressor:
         remaining = max(0, available - diagnostics_budget)
         head_budget = remaining // 2
         tail_budget = remaining - head_budget
+        # When space is tight even the status prefix can fall between the
+        # head and tail. Keep it intact so failures remain recognizable.
+        if content.startswith("ERROR[") and "]:" not in content[:head_budget]:
+            return truncate_output(content, limit, source="cli_exec")
 
         parts = [content[:head_budget]]
         if diagnostics_budget:

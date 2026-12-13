@@ -638,7 +638,8 @@ def test_single_and_batch_read_aliases(tools, workspace):
     assert "     2  second" in result
     assert "lines=2-2 of 3" in result
     assert 'offset=2' in result
-    assert "status=TRUNCATED" in result
+    assert "status=OK" in result and "Range complete" in result
+    assert "To continue:" not in result
 
 
 @pytest.mark.parametrize("separator", [b"\n", b"\r", b"\r\n"])
@@ -929,10 +930,75 @@ def test_nested_schema_validation(tools, tool_name, payload):
 def test_eight_read_requests_have_independent_statuses(manager, workspace):
     (workspace / "sample.txt").write_bytes(b"one\ntwo\n")
     result = manager.read_files([{"path": "sample.txt", "limit": 1}] * 8)
-    assert result.startswith("Batch read: TRUNCATED")
-    assert result.count("status=TRUNCATED") == 8
-    assert result.count("To continue:") == 8
+    assert result.startswith("Batch read: OK")
+    assert result.count("status=OK") == 8
+    assert result.count("Range complete.") == 8
+    assert "To continue:" not in result
     assert len(result) <= manager._tool_limit()
+
+
+def test_range_completion_and_missing_lines(manager, workspace):
+    (workspace / "sample.txt").write_bytes(b"hello\n" * 50)
+    result = manager.read_file("sample.txt", offset=10, limit=5)
+    assert "[RANGE COMPLETE] Lines 11-15 of 50" in result
+    assert "TRUNCATED" not in result
+    manager.set_policy(SafetyPolicy(max_read_lines=3))
+    result = manager.read_file("sample.txt", offset=10, limit=5)
+    assert "[TRUNCATED]" in result and "offset=13, limit=2" in result
+    result = manager.read_files([{"path": "sample.txt", "offset": 10, "limit": 5}])
+    assert "status=TRUNCATED" in result and "offset=13, limit=2" in result
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+def test_batch_reuses_spare_chars_and_lines(manager, workspace, reverse):
+    manager.set_policy(SafetyPolicy(max_tool_output=500, max_read_chars=4200, max_read_lines=32))
+    (workspace / "long.txt").write_bytes((b"x" * 100 + b"\n") * 30)
+    (workspace / "tiny.txt").write_bytes(b"short")
+    requests = [{"path": "long.txt"}, {"path": "tiny.txt"}]
+    if reverse:
+        requests.reverse()
+    result = manager.read_files(requests)
+    assert result.startswith("Batch read: OK")
+    assert result.count("x" * 100) == 30 and "short" in result
+    assert result.index(requests[0]["path"]) < result.index(requests[1]["path"])
+    assert 3000 < len(result) <= 4200
+    assert len(manager.read_file("long.txt")) > 3000
+
+
+def test_batch_returns_all_ranges_when_combined_line_count_fits(manager, workspace):
+    manager.set_policy(SafetyPolicy(max_read_lines=30, max_read_chars=5000))
+    (workspace / "sample.txt").write_bytes(b"hello\n" * 30)
+    requests = [{"path": "sample.txt", "offset": start, "limit": size}
+                for start, size in [(0, 17), (17, 12), (29, 1)]]
+    result = manager.read_files(requests)
+    assert result.startswith("Batch read: OK")
+    assert result.count("hello") == 30
+    assert "lines=1-17" in result and "lines=18-29" in result and "lines=30-30" in result
+
+
+def test_batch_reuses_validation_only_within_one_call(manager, workspace):
+    target = workspace / "sample.txt"
+    target.write_bytes(b"one\ntwo\nthree\n")
+    requests = [{"path": "sample.txt", "offset": i, "limit": 1} for i in range(3)]
+    with mock.patch("tools.filesystem_impl.manager.count_file_lines", wraps=count_file_lines) as count:
+        result = manager.read_files(requests)
+        assert count.call_count == 1
+        assert result.count("Range complete.") == 2 and "three" in result
+        target.write_bytes(b"changed\n")
+        assert "changed" in manager.read_files(requests[:1])
+        assert count.call_count == 2
+
+
+def test_edit_mismatch_includes_short_current_block_and_ambiguous_lines(manager, workspace):
+    original = b"def run():\r\n    return 2\r\n\r\nother()\r\nother()\r\n"
+    target = workspace / "sample.py"
+    target.write_bytes(original)
+    result = manager.edit_file("sample.py", "def run():\n    return 1\n", "new")
+    assert json.dumps("def run():\n    return 2\n") in result
+    assert "other()" not in result
+    result = manager.edit_file("sample.py", "other()", "new")
+    assert "Match lines (up to 3): 4, 5" in result
+    assert target.read_bytes() == original
 
 
 def test_read_batch_shares_line_budget(manager, workspace):
@@ -972,9 +1038,9 @@ def test_batch_partial_failure_reaches_result_parser(manager, workspace):
 def test_batch_empty_file_and_exhausted_line_budget(manager, workspace, offset):
     manager.set_policy(SafetyPolicy(max_tool_output=15000, max_read_lines=1))
     (workspace / "sample.txt").write_bytes(b"text")
-    result = manager.read_files([{"path": "sample.txt"}] * 2)
-    assert "status=SKIPPED" in result
-    assert "status=OK" in result
+    result = manager.read_files([{"path": "sample.txt"}, {"path": "sample.txt", "limit": 2, "show_line_numbers": True}])
+    assert result.index("status=OK") < result.index("status=SKIPPED")
+    assert 'Retry read_file(path="sample.txt", offset=0, limit=2, show_line_numbers=True)' in result
     (workspace / "empty.txt").write_bytes(b"")
     result = manager.read_files([{"path": "empty.txt", "offset": offset}])
     assert "status=OK; lines=0-0 of 0" in result

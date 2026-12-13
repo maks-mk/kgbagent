@@ -240,7 +240,9 @@ class RuntimePromptPolicyBuilder:
         if "read_file" in names:
             instructions.append(
                 "For already-known independent text ranges, prefer one read_file call with requests "
-                "(up to 8); ranges share output/line limits. Check each status and continue truncated ranges."
+                "(up to 8); ranges share output/line limits. Reuse current file content already in context. "
+                "Read only missing relevant lines using the next offset. Stop when the needed range is covered, "
+                "even if more of the file exists."
             )
         if "edit_file" in names:
             instructions.append(
@@ -248,7 +250,8 @@ class RuntimePromptPolicyBuilder:
                 "the text left by earlier edits. Copy whitespace exactly and omit read_file line numbers/metadata. "
                 "Use match_mode='indentation' only for intentional indentation changes. By default a mismatch writes "
                 "nothing. Correct the failed edit and retry the whole batch. For independent edits that can be saved "
-                "separately, on_mismatch='skip' writes the matches once. Reread and retry only the skipped edits."
+                "separately, on_mismatch='skip' writes the matches once. Retry only skipped edits. Use returned "
+                "diffs and mismatch details before requesting more context."
             )
         if "cli_exec" in names:
             shell_syntax = self._build_shell_syntax_line(self._execution_environment)
@@ -256,7 +259,8 @@ class RuntimePromptPolicyBuilder:
                 instructions.append(shell_syntax)
             instructions.append(
                 "Use the project environment and package manager. Install globally only on request. Prefer "
-                "`rg --files` and `rg -n` with path globs when available. Use scripts only for bounded edits. "
+                "`rg --files` and `rg -n` with path globs when available. Include a few context lines with "
+                "`rg -n -C 3` when that can answer the question in one call. Use scripts only for bounded edits. "
                 "Read the selected regions and validate expected match counts and boundaries before the first write. "
                 "If any check fails, stop without writing. Preserve encoding, line endings and unrelated content."
             )

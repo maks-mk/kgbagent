@@ -108,8 +108,17 @@ class ToolExecutor:
         # Content blocks (e.g. images from read_images) are media, not text:
         # compressing or truncating them would corrupt the payload.
         if isinstance(content, str):
-            limit = self.config.safety.max_tool_output
+            policy = self.config.safety
             is_mcp = self._metadata_for_tool(tool_name).source == "mcp"
+            limit = policy.read_output_limit if tool_name == "read_file" and not is_mcp else policy.max_tool_output
+            prefix = suffix = ""
+            if tool_name == "cli_exec" and not is_mcp and len(content) > limit:
+                from tools.shell_output import split_persisted_output
+
+                header, body, footer = split_persisted_output(content)
+                available = limit - len(header) - len(footer)
+                if available >= 100:  # leave space for the error envelope and preview
+                    prefix, content, suffix, limit = header, body, footer, available
             compressed = self._output_compressor.compress(
                 content=content,
                 tool_name=tool_name,
@@ -124,6 +133,7 @@ class ToolExecutor:
                 limit=limit,
                 is_mcp=is_mcp,
             )
+            content = prefix + content + suffix
         parsed_result = parse_tool_execution_result(content)
         if not parsed_result.ok:
             had_error = True

@@ -831,14 +831,12 @@ async def cli_exec(
                 cwd=_WORKING_DIRECTORY,
                 env=command_env,
             )
-        # Bound memory per stream while keeping head+tail diagnostics.
-        # The capture limit sits at max_raw_tool_output so _limit_raw_output
-        # stays the single canonical truncation point of the inline text; any
-        # output beyond it is mirrored into a workspace artifact instead of
-        # being lost.
+        # Capture enough raw text for compression, but persist as soon as
+        # the model could lose output to the smaller final tool budget.
         raw_limit = _SAFETY_POLICY.max_raw_tool_output if _SAFETY_POLICY else 100000
         capture = ShellOutputCapture(
             inline_limit=raw_limit,
+            persist_after=_SAFETY_POLICY.max_tool_output if _SAFETY_POLICY else raw_limit,
             artifact_directory=resolve_artifact_directory(_WORKING_DIRECTORY),
             max_persisted_chars=resolve_max_persisted_chars(),
         )

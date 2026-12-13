@@ -1,9 +1,10 @@
+import asyncio
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, ToolMessage
 
 from core.summarize_policy import estimate_tokens, should_summarize
 from ui.runtime_payloads import (
@@ -16,6 +17,11 @@ from ui.runtime_payloads import (
     generate_chat_title_with_llm,
     validate_chat_title,
 )
+
+
+async def _title_chunks(*contents):
+    for content in contents:
+        yield AIMessageChunk(content=content)
 
 
 class RuntimePayloadTests(unittest.IsolatedAsyncioTestCase):
@@ -259,26 +265,27 @@ class RuntimePayloadTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_generate_chat_title_with_llm_ignores_structured_reasoning(self):
-        llm = SimpleNamespace(ainvoke=AsyncMock(return_value=AIMessage(content=[
-            {"type": "reasoning", "content": [
+        llm = SimpleNamespace(astream=Mock(return_value=_title_chunks(
+            [{"type": "reasoning", "content": [
                 {"type": "reasoning_text", "text": "We need answer only title."},
-            ]},
-            {"type": "text", "text": "Возможности ассистента"},
-        ])))
+            ]}],
+            [{"type": "text", "text": "Возможности", "index": 1}],
+            [{"type": "text", "text": " ассистента", "index": 1}],
+        )))
         title = await generate_chat_title_with_llm(llm, "Какие у тебя инструменты?")
         self.assertEqual(title, "Возможности ассистента")
-        llm.ainvoke.assert_awaited_once()
+        llm.astream.assert_called_once()
 
     async def test_generate_chat_title_with_llm_retries_with_format_feedback(self):
-        llm = SimpleNamespace(ainvoke=AsyncMock(side_effect=[
-            AIMessage(content="We need answer only title. " + "Internal plan. " * 20),
-            AIMessage(content="Возможности ассистента"),
+        llm = SimpleNamespace(astream=Mock(side_effect=[
+            _title_chunks("We need answer only title. ", "Internal plan. " * 20),
+            _title_chunks("Возможности", " ассистента"),
         ]))
         logger = Mock()
         with patch("ui.runtime_payloads.asyncio.sleep", new_callable=AsyncMock):
             title = await generate_chat_title_with_llm(llm, "Какие у тебя инструменты?", logger)
         self.assertEqual(title, "Возможности ассистента")
-        prompts = [call.args[0] for call in llm.ainvoke.await_args_list]
+        prompts = [call.args[0] for call in llm.astream.call_args_list]
         self.assertNotEqual(prompts[0], prompts[1])
         self.assertIn("Какие у тебя инструменты?", prompts[1])
         self.assertNotIn("Internal plan", prompts[1])
@@ -288,14 +295,15 @@ class RuntimePayloadTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("preview_truncated=True", diagnostic)
 
     async def test_generate_chat_title_with_llm_logs_empty_visible_response(self):
-        llm = SimpleNamespace(ainvoke=AsyncMock(return_value=AIMessage(content=[
+        content = [
             {"type": "reasoning", "text": "Внутренний план", "encrypted_content": "opaque"},
-        ])))
+        ]
+        llm = SimpleNamespace(astream=Mock(side_effect=lambda _prompt: _title_chunks(content)))
         logger = Mock()
         with patch("ui.runtime_payloads.asyncio.sleep", new_callable=AsyncMock):
             title = await generate_chat_title_with_llm(llm, "Какие у тебя инструменты?", logger)
         self.assertIsNone(title)
-        self.assertEqual(llm.ainvoke.await_count, 3)
+        self.assertEqual(llm.astream.call_count, 3)
         warning = logger.warning.call_args
         diagnostic = warning.args[0] % warning.args[1:]
         self.assertIn("block_types=['reasoning']", diagnostic)
@@ -307,9 +315,9 @@ class RuntimePayloadTests(unittest.IsolatedAsyncioTestCase):
         captured = {}
 
         class KwargsLLM:
-            async def ainvoke(self, _prompt, **kwargs):
+            async def astream(self, _prompt, **kwargs):
                 captured.update(kwargs)
-                return SimpleNamespace(content="Настройка Apache")
+                yield AIMessageChunk(content="Настройка Apache")
 
         title = await generate_chat_title_with_llm(
             KwargsLLM(),
@@ -325,13 +333,17 @@ class RuntimePayloadTests(unittest.IsolatedAsyncioTestCase):
             def __init__(self):
                 self.calls = 0
 
-            async def ainvoke(self, _prompt):
+            async def astream(self, _prompt):
                 self.calls += 1
                 if self.calls == 1:
+                    yield AIMessageChunk(content="Оборванный ответ ")
                     raise ConnectionError("transient network error")
                 if self.calls == 2:
-                    return SimpleNamespace(content="This is a test title")
-                return SimpleNamespace(content="Настройка Apache")
+                    yield AIMessageChunk(content="This is a test title")
+                    return
+                yield AIMessageChunk(content="<th")
+                yield AIMessageChunk(content="ink>Internal plan</think>Настройка ")
+                yield AIMessageChunk(content="Apache")
 
         llm = FlakyLLM()
         title = await generate_chat_title_with_llm(llm, "Помоги настроить Apache", logger=None)
@@ -343,14 +355,34 @@ class RuntimePayloadTests(unittest.IsolatedAsyncioTestCase):
             def __init__(self):
                 self.calls = 0
 
-            async def ainvoke(self, _prompt):
+            async def astream(self, _prompt):
                 self.calls += 1
+                yield AIMessageChunk(content="Оборванный ответ")
                 raise TimeoutError("provider timeout")
 
         llm = BrokenLLM()
         title = await generate_chat_title_with_llm(llm, "Помоги настроить Apache", logger=None)
         self.assertIsNone(title)
         self.assertEqual(llm.calls, 3)
+
+    async def test_chat_title_timeout_closes_stream_and_discards_partial_title(self):
+        closed = asyncio.Event()
+
+        async def stream(_prompt):
+            try:
+                yield AIMessageChunk(content="Partial title")
+                await asyncio.Event().wait()
+            finally:
+                closed.set()
+
+        with (
+            patch("ui.runtime_payloads.CHAT_TITLE_LLM_TIMEOUT_SECONDS", 0.05),
+            patch("ui.runtime_payloads.CHAT_TITLE_LLM_ATTEMPTS", 1),
+        ):
+            title = await generate_chat_title_with_llm(SimpleNamespace(astream=stream), "Example request")
+
+        self.assertIsNone(title)
+        self.assertTrue(closed.is_set())
 
     def test_append_project_label_uses_last_two_segments(self):
         project_path = Path("D:/work/client/demo-app")

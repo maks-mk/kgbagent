@@ -4,7 +4,9 @@ import re
 from io import StringIO
 from pathlib import Path
 
+from core.diff_utils import count_diff_lines
 from core.errors import ErrorType, format_error
+from core.utils import tool_output_truncation_marker, truncate_output
 
 from .pathing import atomic_write_text
 
@@ -41,7 +43,7 @@ def _exact_text_pattern(text: str) -> re.Pattern[str]:
 
 def _match_failure_hint(content: str, old_text: str, *, batch_original: str | None = None) -> str:
     """Locate a possible block for diagnostics only; never use it to edit text."""
-    guidance = "Reread with read_file(show_line_numbers=false)."
+    guidance = "If more context is needed, use read_file(show_line_numbers=false)."
     compact = batch_original is not None
     file_lines = content.replace("\r\n", "\n").split("\n")
     search_lines = old_text.split("\n")
@@ -116,6 +118,18 @@ def _match_failure_hint(content: str, old_text: str, *, batch_original: str | No
             elif expected.translate(whitespace) == actual.translate(whitespace):
                 hint += "Spaces/tabs differ. "
             break
+    # Only show complete, short candidates. A trailing LF in old_text denotes
+    # a terminator, not an additional line of unrelated file content.
+    length = len(search_lines) - int(old_text.endswith("\n"))
+    if length <= 10 and start + length <= len(file_lines):
+        block = file_lines[start:start + length]
+        if sum(map(len, block)) <= 420:
+            current = "\n".join(block)
+            if old_text.endswith("\n") and start + length < len(file_lines):
+                current += "\n"
+            encoded = json.dumps(current, ensure_ascii=False)
+            if current.strip() and len(encoded) <= 500:
+                hint += f"Current block (JSON, verify before retrying): {encoded}. "
     return hint + guidance
 
 
@@ -207,16 +221,21 @@ def _apply_text_edit(
             pattern = _exact_text_pattern(old_text)
             warnings.append("read_file line-number prefixes were removed before applying the edit. Verify the diff carefully.")
     count = 0
+    starts = []
     previous_end = 0
     for candidate in re.finditer(f"(?=({pattern.pattern}))", content):
         if candidate.start() < previous_end:
             raise _EditMismatch("Exact matches overlap; provide a non-overlapping target block.")
         previous_end = candidate.end(1)
+        if not replace_all and len(starts) < 3:
+            starts.append(candidate.start())
         count += 1
     if count:
         if count > 1 and not replace_all:
+            lines = ", ".join(str(content.count("\n", 0, start) + 1) for start in starts)
             raise _EditMismatch(
-                f"Found {count} identical occurrences. Add context or set replace_all=true."
+                f"Found {count} identical occurrences. Add context or set replace_all=true. "
+                f"Match lines (up to 3): {lines}."
             )
 
         def replacement(match):
@@ -305,6 +324,27 @@ def _edit_diff(before: str, after: str, path_label: str) -> str:
     return "\n".join(lines)
 
 
+_EDIT_DIFF_SEPARATOR = "\n\nDiff:\n```diff\n"
+_DIFF_END = "\n```"
+
+
+def truncate_edit_result(report: str, limit: int) -> str:
+    """Fit an edit report while keeping its full counts and closing diff fence."""
+    if len(report) <= limit:
+        return report
+    summary, separator, diff = report.rpartition(_EDIT_DIFF_SEPARATOR)
+    if separator and diff.endswith(_DIFF_END):
+        diff = diff.removesuffix(_DIFF_END)
+        added, removed = count_diff_lines(diff)
+        heading = f"{summary}\n\nDiff: +{added} -{removed}\n```diff\n"
+        footer = f"{_DIFF_END}\n{tool_output_truncation_marker(len(report), 'filesystem')}"
+        budget = limit - len(heading) - len(footer)
+        if budget > 0:
+            preview = diff[:budget].rstrip("\n")
+            return heading + preview + footer
+    return truncate_output(report, limit, source="filesystem")
+
+
 def edit_text_file(
     target: Path, path_label: str, old_string: str | None = None, new_string: str | None = None,
     *, replace_all: bool = False, match_mode: str = "exact", edits: list[dict] | None = None,
@@ -375,7 +415,7 @@ def edit_text_file(
         status = f"Success: File edited. ({replacements} replacement(s))"
         if skipped:
             status = _skipped_edits_result(skipped, len(operations), written=True)
-        report = f"{status}{warning_text}\n\nDiff:\n```diff\n{diff_text}\n```"
+        report = f"{status}{warning_text}{_EDIT_DIFF_SEPARATOR}{diff_text}{_DIFF_END}"
         atomic_write_text(target, new_content, expected_content=original_bytes)
         return report
     except ValueError as exc:

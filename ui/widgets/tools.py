@@ -9,6 +9,7 @@ from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 from shiboken6 import isValid
 
+from core.diff_utils import count_diff_lines, iter_fenced_diffs
 from core.text_utils import build_tool_ui_labels, format_tool_display
 from core.tool_results import parse_tool_execution_result
 from ui.theme import ACCENT, ERROR_RED, FILENAME_BLUE, SUCCESS_GREEN, TEXT_MUTED
@@ -51,10 +52,12 @@ def _strip_ansi_for_display(text: Any) -> str:
 
 def _file_diff_notice(content: str, summary: str) -> str:
     """Group known partial-edit failures and keep other diagnostic text intact."""
-    explanation = re.sub(
-        r"(?ms)^(?:Diff:\n)?```diff[ \t]*\n.*?(?:^```[ \t]*$|\Z)",
-        "", content.replace("\r\n", "\n"), count=1,
-    ).strip()
+    explanation = content.replace("\r\n", "\n")
+    diff = next(iter_fenced_diffs(explanation), None)
+    if diff is not None:
+        start, end = diff.span
+        explanation = explanation[:start] + explanation[end:]
+    explanation = explanation.strip()
     result = parse_tool_execution_result(explanation or summary)
     if result.error_type != "PARTIAL":
         return result.message
@@ -532,23 +535,20 @@ class ToolCardWidget(QFrame):
         return f"{value:.1f}s"
 
     @staticmethod
-    def _diff_stat_parts(diff_text: Any) -> tuple[str, str]:
-        added = 0
-        removed = 0
-        for raw_line in str(diff_text or "").splitlines():
-            if raw_line.startswith("+++") or raw_line.startswith("---"):
-                continue
-            if raw_line.startswith("+"):
-                added += 1
-            elif raw_line.startswith("-"):
-                removed += 1
-        if added or removed:
-            return f"+{added}", f"-{removed}"
-        return "", ""
+    def _diff_stat_parts(payload: dict[str, Any]) -> tuple[str, str]:
+        diff_text = payload.get("diff")
+        if not diff_text:
+            return "", ""
+        totals = payload.get("diff_totals")
+        added, removed = totals if totals is not None else count_diff_lines(str(diff_text))
+        if not (added or removed):
+            return "", ""
+        suffix = "…" if totals is None and payload.get("diff_truncated") else ""
+        return f"+{added}{suffix}", f"-{removed}{suffix}"
 
     @classmethod
-    def _diff_stats(cls, diff_text: Any) -> str:
-        added, removed = cls._diff_stat_parts(diff_text)
+    def _diff_stats(cls, payload: dict[str, Any]) -> str:
+        added, removed = cls._diff_stat_parts(payload)
         return f"{added} {removed}".strip()
 
     @staticmethod
@@ -571,7 +571,7 @@ class ToolCardWidget(QFrame):
         if self._is_argument_placeholder(subtitle):
             subtitle = ""
         if role in {"write", "edit"}:
-            stats = self._diff_stats(payload.get("diff", ""))
+            stats = self._diff_stats(payload)
             return f"{subtitle} {stats}".strip() if stats else subtitle
         if role in {"network", "fetch", "download"}:
             return subtitle
@@ -617,7 +617,7 @@ class ToolCardWidget(QFrame):
             return []
         segments: list[tuple[str, str]] = [(f"{self._compact_single_line(title)} ", ""), (target, FILE_ACCENT_BLUE)]
         if role in {"write", "edit"}:
-            added, removed = self._diff_stat_parts(payload.get("diff", ""))
+            added, removed = self._diff_stat_parts(payload)
             if added:
                 segments.extend([(" ", ""), (added, SUCCESS_GREEN)])
             if removed:
@@ -887,13 +887,18 @@ class ToolCardWidget(QFrame):
 
         diff_text = self.payload.get("diff", "")
         source_path = str(normalized_args.get("path") or "")
+        diff_options = {
+            "notice": notice,
+            "line_counts": self.payload.get("diff_totals"),
+            "truncated": bool(self.payload.get("diff_truncated")),
+        }
         if diff_text and self.diff_section is None:
             diff_expanded = self._diff_expanded_by_default()
             diff_widget = DiffBlockWidget(
                 diff_text,
                 source_path=source_path,
                 parent=self,
-                notice=notice,
+                **diff_options,
             )
             self.diff_section = CollapsibleSection(
                 "Edited file",
@@ -909,7 +914,7 @@ class ToolCardWidget(QFrame):
             self.layout().addWidget(self.diff_section)
         elif diff_text and self.diff_section is not None:
             if isinstance(self.diff_section.content, DiffBlockWidget):
-                self.diff_section.content.set_diff(diff_text, source_path=source_path, notice=notice)
+                self.diff_section.content.set_diff(diff_text, source_path=source_path, **diff_options)
             elif isinstance(self.diff_section.content, CodeBlockWidget):
                 self.diff_section.content.title_label.setTextFormat(Qt.PlainText)
                 self.diff_section.content.set_code(diff_text, "diff", title=notice)

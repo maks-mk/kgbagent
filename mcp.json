@@ -30,6 +30,8 @@
   "ddg-search": {
     "command": "uvx",
     "args": [
+      "--with",
+      "duckduckgo-mcp-server[browser]",
       "duckduckgo-mcp-server"
     ],
     "transport": "stdio",

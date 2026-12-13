@@ -65,6 +65,9 @@ class ComposerStateController:
             window.composer.setPlainText(request.get("text", ""))
             window.composer.moveCursor(QTextCursor.MoveOperation.End)
             self.append_draft_image_attachments(request.get("attachments"))
+        if request.get("outcome") == "stopped":
+            window._clear_composer_notice()
+            return
         message = request.get("message") or "The request failed."
         self.show_composer_notice(message, level="error")
 
@@ -314,26 +317,31 @@ class RunStatusController:
         message = str(payload.get("message", "Run failed") or "Run failed").strip()
         turn = self.window.current_turn
         simple_stop = message.casefold() in {"cancelled", "canceled", "stopped by user."}
-        if payload.get("outcome") == "stopped" or payload.get("forced") or simple_stop:
-            if turn is not None and not turn.finished:
+        stopped = payload.get("outcome") == "stopped" or payload.get("forced") or simple_stop
+        restored = (
+            payload.get("retry_in_composer") and request is not None and request.get("turn_id")
+            and request["turn_id"] == payload.get("turn_id")
+            and turn is not None and not turn.finished and not (turn.assistant_segments or turn.tool_cards)
+        )
+        if restored:
+            self.window.current_turn = None
+            self.window.transcript.remove_turn(turn)
+            self.window._composer_state.restore_failed_request({
+                **request, "message": message, "outcome": "stopped" if stopped else "failed",
+            })
+        if stopped:
+            if not restored and turn is not None and not turn.finished:
                 turn.complete(outcome="stopped", duration=payload.get("duration"), message="" if simple_stop else message)
                 self.window.transcript.notify_turn_finished(turn)
             self.set_status_visual("Ready", success=True)
             self.show_transient_status_message("Stopped")
             return
-        if (
-            payload.get("retry_in_composer") and request is not None and request.get("turn_id")
-            and request["turn_id"] == payload.get("turn_id")
-            and turn is not None and not turn.finished and not (turn.assistant_segments or turn.tool_cards)
-        ):
-            self.window.current_turn = None
-            self.window.transcript.remove_turn(turn)
-            self.window._composer_state.restore_failed_request({**request, "message": message})
-        elif turn is not None and not turn.finished:
-            turn.complete(outcome="failed", duration=payload.get("duration"), message=message)
-            self.window.transcript.notify_turn_finished(turn)
-        else:
-            self.window.transcript.add_global_notice(message, level="error")
+        if not restored:
+            if turn is not None and not turn.finished:
+                turn.complete(outcome="failed", duration=payload.get("duration"), message=message)
+                self.window.transcript.notify_turn_finished(turn)
+            else:
+                self.window.transcript.add_global_notice(message, level="error")
         self.set_status_visual("Run failed", error=True)
 
     def on_chat_reset(self) -> None:

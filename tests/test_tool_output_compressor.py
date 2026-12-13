@@ -20,6 +20,47 @@ def log_result(body, log_format="generic"):
     return SimpleNamespace(compressed=body, format_detected=SimpleNamespace(value=log_format))
 
 
+class ShellRunReductionTests(unittest.TestCase):
+    def reduce(self, content, limit=1000):
+        return ToolOutputCompressor(enabled=False).reduce_to_limit(
+            content=content, tool_name="cli_exec", limit=limit
+        )
+
+    def test_numbered_progress_keeps_boundaries_and_middle_diagnostic(self):
+        lines = [f"probe padding {'a' * 30}{index}" for index in range(1, 401)]
+        error = "ERROR[PROBE]: synthetic-middle"
+        content = "\r\n".join(["start", *lines[:200], error, *lines[200:], "end"])
+        result = self.reduce(content, limit=15000)
+        self.assertLess(len(result), 500)
+        self.assertEqual(result.count("[198 similar lines omitted]"), 2)
+        self.assertEqual(result.count(error), 1)
+        self.assertIn(f"{lines[199]}\r\n{error}\r\n{lines[200]}\r\n", result)
+        self.assertTrue(result.startswith(f"start\r\n{lines[0]}\r\n"))
+        self.assertTrue(result.endswith(f"{lines[-1]}\r\nend"))
+
+    def test_counter_gaps_and_diagnostics_break_runs(self):
+        lines = [f"step {i:03d}/200\n" for i in range(200) if i != 100]
+        for template in ("warning: item {}", "ERROR item {}", "{} passed", "exit code {}"):
+            with self.subTest(template=template):
+                diagnostics = [template.format(i) for i in range(12)]
+                result = self.reduce("".join(lines) + "\n".join(diagnostics))
+                self.assertIn("step 099/200\nstep 101/200\n", result)
+                self.assertIn("\n".join(diagnostics), result)
+
+    def test_repeated_lines_within_budget_stay_verbatim(self):
+        content = "still running\n" * 50
+        self.assertEqual(self.reduce(content), content)
+
+    def test_further_reduction_after_folding_preserves_error_status(self):
+        content = "ERROR[EXECUTION]: exit code 1\n" + "waiting\n" * 200 + "x" * 2000 + "\nend"
+        result = self.reduce(content, limit=500)
+        self.assertLessEqual(len(result), 500)
+        self.assertIn("[198 identical lines omitted]", result)
+        self.assertEqual(parse_tool_execution_result(result).error_type, "EXECUTION")
+        self.assertIn("end", result)
+        self.assertIn(f"TRUNCATED from {len(content)} chars", result)
+
+
 class ToolOutputCompressorTests(unittest.TestCase):
     def setUp(self):
         self.compressor = ToolOutputCompressor(enabled=True)

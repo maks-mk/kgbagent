@@ -366,6 +366,17 @@ class CliExecPersistenceTests(_WorkspaceTestCase):
         self.assertNotIn("<persisted-output>", result)
         self.assertFalse((workspace / ".agent_state").exists())
 
+    def test_output_between_model_and_raw_budgets_keeps_full_log(self):
+        workspace = self._workspace_tempdir()
+        self._bind_workspace(workspace)
+        self._set_raw_limit(1500)
+        chunks = [b"a" * 500, b"b" * 250]
+        result = self._run_cli_exec(_FakeProcess(stdout_chunks=chunks.copy()), {"command": "demo"})
+        self.assertTrue(is_persisted_output(result))
+        self.assertNotIn("source=shell-raw", result)
+        artifact, = (workspace / ".agent_state" / "cli_exec").glob("*.log")
+        self.assertEqual(artifact.read_bytes(), b"".join(chunks))
+
     def test_oversized_output_is_persisted_and_referenced(self):
         workspace = self._workspace_tempdir()
         self._bind_workspace(workspace)

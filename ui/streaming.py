@@ -30,10 +30,9 @@ from core.text_utils import (
 )
 from core.reasoning_debug import debug_event, elapsed_since, log_unknown_fields, now, preview_value
 from core.tool_args import canonicalize_tool_args
-from ui.tool_message_utils import extract_read_images, extract_tool_args, extract_tool_duration
+from ui.tool_message_utils import extract_read_images, extract_tool_args, extract_tool_diff_payload, extract_tool_duration
 from ui.visibility import get_internal_ui_notice, is_hidden_internal_message, is_terminal_handoff
 
-DIFF_REGEX = re.compile(r"```diff\r?\n(.*?)```", re.DOTALL)
 # Longest first: a delta may end in the middle of a tag (``<thi`` / ``</think``)
 # and that trailing fragment must be buffered instead of rendered.
 _INLINE_THOUGHT_PARTIAL_PREFIXES = (
@@ -1981,15 +1980,14 @@ class StreamProcessor:
         if elapsed is None and start_time is not None:
             elapsed = max(0.0, time.perf_counter() - start_time)
 
-        diff_blocks = [match.group(1).strip() for match in DIFF_REGEX.finditer(content_str)]
+        diff_payload = extract_tool_diff_payload(content_str)
         is_repaired_stream_interruption = self._is_repaired_stream_interruption(message, content_str)
         payload = {
             "content": content_str,
             "summary": summary,
             "is_error": is_error,
             "duration": elapsed,
-            "diff": diff_blocks[0] if diff_blocks else "",
-            "diff_blocks": diff_blocks,
+            **diff_payload,
         }
         payload.update(self._build_tool_event_payload(tool_id, tool_name, tool_args, phase="finished", is_error=is_error))
         if tool_name == "read_images" and payload.get("source_kind") != "mcp":
@@ -2011,8 +2009,8 @@ class StreamProcessor:
             self.tool_buffer.pop(tool_id, None)
             self._mark_tool_completed(tool_id, raw_tool_id)
             self._trim_tool_buffers()
-        if diff_blocks:
-            self._emit("tool_diff", {"tool_id": tool_id, "diff": diff_blocks[0], "diff_blocks": diff_blocks})
+        if diff_payload["diff"]:
+            self._emit("tool_diff", {"tool_id": tool_id, **diff_payload})
 
         if self.tool_start_times:
             self.active_node = "tools"

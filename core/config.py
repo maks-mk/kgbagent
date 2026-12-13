@@ -208,6 +208,7 @@ class AgentConfig(BaseSettings):
         description="Maximum in-flight tool calls per batch; 1 disables parallel execution",
     )
     max_tool_output_length: int = Field(default=4000, alias="MAX_TOOL_OUTPUT")
+    max_read_chars: int = Field(default=0, ge=0, alias="MAX_READ_CHARS")
     max_raw_tool_output_length: int = Field(
         default=100000,
         alias="MAX_RAW_TOOL_OUTPUT",
@@ -493,8 +494,13 @@ class AgentConfig(BaseSettings):
         """Returns SafetyPolicy object. Cached via PrivateAttr to prevent multiple instantiations."""
         if self._cache_safety is None:
             from core.safety_policy import SafetyPolicy
+            # One read can use up to 3 normal tool outputs. The session guard
+            # assumes roughly four characters per token, not an exact token count.
+            base = self.max_tool_output_length
+            auto_read = max(base, min(3 * base, self.summary_threshold // 2, 40000))
             self._cache_safety = SafetyPolicy(
-                max_tool_output=self.max_tool_output_length,
+                max_tool_output=base,
+                max_read_chars=self.max_read_chars or auto_read,
                 max_raw_tool_output=max(self.max_tool_output_length, self.max_raw_tool_output_length),
                 max_file_size=self.max_file_size,
                 max_background_processes=self.max_background_processes,

@@ -887,6 +887,57 @@ class RefactorServicesTests(unittest.TestCase):
         self.assertIn("COMPRESSED-TAIL", outcome.content)
         self.assertNotIn("ORIGINAL-HEAD", outcome.content)
 
+    def test_read_output_limit_scales_and_only_applies_to_local_reads(self):
+        for session, expected in [(80000, 40000), (40000, 20000), (8000, 15000)]:
+            config = self._make_config(MAX_TOOL_OUTPUT=15000, SESSION_SIZE=session, MAX_READ_CHARS=0)
+            self.assertEqual(config.safety.read_output_limit, expected)
+        config = self._make_config(MAX_TOOL_OUTPUT=1000, MAX_READ_CHARS=6000, ENABLE_HEADROOM_COMPRESSION=False)
+        for name, source in [("read_file", "local"), ("read_file", "mcp"), ("write_file", "local")]:
+            executor = ToolExecutor(
+                config=config,
+                metadata_for_tool=lambda tool: ToolMetadata(name=tool, source=source),
+                log_run_event=lambda *_args, **_kwargs: None,
+                workspace_boundary_violated=lambda *_args, **_kwargs: False,
+            )
+            content = "y" * 5000
+            outcome = executor.handle_result(
+                state={"run_id": "run"}, current_turn_id=1, tool_name=name,
+                tool_args={"path": "big.py"}, tool_call_id="call", content=content, apply_validation=False,
+            )
+            if name == "read_file" and source == "local":
+                self.assertEqual(outcome.tool_message.content, content)
+            else:
+                self.assertLessEqual(len(outcome.content), 1000)
+
+    def test_executor_preserves_shell_artifact_link_and_error_status(self):
+        from tools.shell_output import build_persisted_output_envelope, format_persisted_output_pointer
+
+        executor = ToolExecutor(
+            config=self._make_config(MAX_TOOL_OUTPUT=1000, ENABLE_HEADROOM_COMPRESSION=False),
+            metadata_for_tool=lambda name: ToolMetadata(name=name, source="local"),
+            log_run_event=lambda *_args, **_kwargs: None,
+            workspace_boundary_violated=lambda *_args, **_kwargs: False,
+        )
+        body = "noisy output\n" * 500
+        path = ".agent_state/cli_exec/run.log"
+        success = build_persisted_output_envelope(body=body, original_chars=len(body), persisted_path=path)
+        pointer = format_persisted_output_pointer(original_chars=len(body), persisted_path=path)
+        failure = f"ERROR[EXECUTION]: exit code 2\n{body}\n\n{pointer}"
+        for content, ok in [(success, True), (failure, False)]:
+            result = executor.handle_result(
+                state={"run_id": "run"}, current_turn_id=1, tool_name="cli_exec",
+                tool_args={"command": "demo"}, tool_call_id="call", content=content, apply_validation=False,
+            ).tool_message.content
+            self.assertLessEqual(len(result), 1000)
+            self.assertIn(path, result)
+            self.assertIn("[498 identical lines omitted]", result)
+            self.assertEqual(parse_tool_execution_result(result).ok, ok)
+            if ok:
+                self.assertTrue(result.endswith("</persisted-output>"))
+            else:
+                self.assertTrue(result.startswith("ERROR[EXECUTION]: exit code 2"))
+                self.assertTrue(result.endswith(pointer))
+
     def test_tool_executor_never_compresses_file_reads(self):
         executor = ToolExecutor(
             config=self._make_config(ENABLE_HEADROOM_COMPRESSION=True, MAX_TOOL_OUTPUT=1000),
@@ -1417,6 +1468,23 @@ class RefactorServicesTests(unittest.TestCase):
         self.assertIn("HEAD", result)
         self.assertIn("ERROR important failure", result)
         self.assertIn("TAIL", result)
+
+    def test_shell_reducer_keeps_error_type_when_marker_barely_fits(self):
+        compressor = ToolOutputCompressor(enabled=False)
+        content = "ERROR[EXECUTION]: exit code 2\n" + "A" * 500
+        for limit in range(100, 211):
+            result = compressor.reduce_to_limit(content=content, tool_name="cli_exec", limit=limit)
+            self.assertLessEqual(len(result), limit)
+            self.assertEqual(parse_tool_execution_result(result).error_type, "EXECUTION", limit)
+
+    def test_shell_reducer_includes_test_totals_and_avoids_duplicate_diagnostics(self):
+        noise = "progress\n" * 500
+        content = f"warning: first\n{noise}45 passed, 2 skipped\n{noise}warning: last"
+        result = ToolOutputCompressor(enabled=False).reduce_to_limit(content=content, tool_name="cli_exec", limit=1000)
+        self.assertIn("45 passed, 2 skipped", result)
+        self.assertEqual(result.count("warning: first"), 1)
+        self.assertEqual(result.count("warning: last"), 1)
+        self.assertLessEqual(len(result), 1000)
 
     def test_tool_output_reducer_preserves_mcp_head_and_tail(self):
         compressor = ToolOutputCompressor(enabled=False)

@@ -152,14 +152,15 @@ def _build_recoverable_validation_notes(
         if missing_fields:
             return (
                 suggested_tool,
-                "Refresh the file context, infer the missing edit target from the repository and task history, "
-                "then retry edit_file with a complete exact patch.",
+                "Use the latest file context and task history to infer the missing edit target. "
+                "Read only missing lines if needed, then retry edit_file with a complete exact patch.",
             )
         if all(str(tool_args.get(field) or "").strip() for field in _EDIT_TARGET_FIELDS):
             return (
                 suggested_tool,
-                "Read the current file contents first, then retry edit_file with an exact existing block instead "
-                "of repeating the same patch unchanged.",
+                "Check the returned mismatch details and any current block against the intended change. "
+                "Read only missing lines if the target is still uncertain. Then retry edit_file with a corrected "
+                "exact block. Do not repeat the same patch unchanged.",
             )
     return (
         suggested_tool,

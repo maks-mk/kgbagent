@@ -32,6 +32,7 @@ from ui.theme import (
     TEXT_PRIMARY,
     TEXT_SUCCESS,
 )
+from core.diff_utils import DIFF_FILE_HEADERS
 from core.text_utils import find_filename_spans, normalize_simple_latex_inline
 
 DIFF_HUNK_HEADER_RE = re.compile(r"^@@ -(?P<old>\d+)(?:,\d+)? \+(?P<new>\d+)(?:,\d+)? @@")
@@ -361,6 +362,9 @@ def _render_diff_with_line_numbers(diff_text: str) -> tuple[str, int, int]:
     eof_markers: set[str] = set()
 
     for index, line in enumerate(lines):
+        if line.startswith("diff --git "):
+            old_line = new_line = None
+            continue
         hunk_match = DIFF_HUNK_HEADER_RE.match(line)
         if hunk_match:
             old_line = int(hunk_match.group("old"))
@@ -376,10 +380,8 @@ def _render_diff_with_line_numbers(diff_text: str) -> tuple[str, int, int]:
         is_del = first_char == "-"
         is_meta = (
             line.startswith("@@")
-            or line.startswith("diff --git")
             or line.startswith("index ")
-            or line.startswith("--- ")
-            or line.startswith("+++ ")
+            or (old_line is None and line.startswith(DIFF_FILE_HEADERS))
         )
 
         if is_meta:
@@ -849,7 +851,14 @@ class CodeBlockWidget(QWidget):
 
 class DiffBlockWidget(QFrame):
     def __init__(
-        self, diff_text: str, source_path: str = "", parent: QWidget | None = None, *, notice: str = "",
+        self,
+        diff_text: str,
+        source_path: str = "",
+        parent: QWidget | None = None,
+        *,
+        notice: str = "",
+        line_counts: tuple[int, int] | None = None,
+        truncated: bool = False,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("DiffPanel")
@@ -907,14 +916,30 @@ class DiffBlockWidget(QFrame):
         self.highlighter = CodeHighlighter(self.editor.document(), "diff")
         layout.addWidget(self.editor)
 
-        self.set_diff(diff_text, source_path=source_path, notice=notice)
+        self.set_diff(diff_text, source_path=source_path, notice=notice, line_counts=line_counts, truncated=truncated)
 
-    def set_diff(self, diff_text: str, source_path: str = "", *, notice: str = "") -> None:
+    def set_diff(
+        self,
+        diff_text: str,
+        source_path: str = "",
+        *,
+        notice: str = "",
+        line_counts: tuple[int, int] | None = None,
+        truncated: bool = False,
+    ) -> None:
         self._raw_diff = str(diff_text or "")
         rendered, added, removed = _render_diff_with_line_numbers(self._raw_diff)
+        if line_counts is not None:
+            added, removed = line_counts
+        if truncated:
+            preview_note = "Diff preview truncated."
+            if line_counts is None:
+                preview_note += " Counts show visible lines."
+            notice = f"{notice}\n{preview_note}" if notice else preview_note
         self.path_label.setText(_extract_diff_path(self._raw_diff, source_path))
         self.added_label.setText(f"+{added}")
         self.removed_label.setText(f"-{removed}")
+        self.copy_button.setToolTip("Copy diff preview" if truncated else "Copy diff")
         self.notice_label.setText(notice)
         self.notice_label.setVisible(bool(notice))
         for label in (self.path_label, self.added_label, self.removed_label):
