@@ -154,12 +154,18 @@ def _resolve_payload_value(data: dict[str, Any], keys: tuple[str, ...]) -> str |
     return None
 
 
+_EDIT_TARGET_DESCRIPTION = (
+    "Exact current text including whitespace. Omit read_file line numbers/metadata. "
+    "For one match, include unique neighboring text and preserve it in new_string."
+)
+
+
 class FileEdit(BaseModel):
     """One ordered replacement; paths belong to the outer edit_file call."""
 
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
-    old_string: str = Field(min_length=1, validation_alias=AliasChoices("old_string", *_EDIT_FILE_ALIAS_MAP["old_string"], "from_"), description="Exact current text, including whitespace; omit read_file line numbers/metadata.")
+    old_string: str = Field(min_length=1, validation_alias=AliasChoices("old_string", *_EDIT_FILE_ALIAS_MAP["old_string"], "from_"), description=_EDIT_TARGET_DESCRIPTION)
     new_string: str = Field(validation_alias=AliasChoices("new_string", *_EDIT_FILE_ALIAS_MAP["new_string"]), description="Replacement text; empty string deletes the match.")
     replace_all: bool = Field(default=False, description="Replace all matches, otherwise require a unique match.")
     match_mode: Literal["exact", "indentation"] = Field(default="exact", description="Only opt into indentation matching intentionally; internal/trailing whitespace stays exact.")
@@ -201,7 +207,7 @@ class EditFileInput(BaseModel):
         validation_alias=AliasChoices(
             "old_string", "old_text", "search_text", "find_text", "target_text", "old", "before", "from_", "from"
         ),
-        description="Exact current text, including whitespace; omit read_file line numbers/metadata.",
+        description=_EDIT_TARGET_DESCRIPTION,
     )
     new_string: str | None = Field(
         default=None,

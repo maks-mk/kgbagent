@@ -248,6 +248,8 @@ class RuntimePromptPolicyBuilder:
             instructions.append(
                 "Use edit_file with edits for up to 20 ordered replacements in one file. Match old_string against "
                 "the text left by earlier edits. Copy whitespace exactly and omit read_file line numbers/metadata. "
+                "For repeated text, include unique context in old_string and keep it unchanged in new_string. "
+                "Use replace_all=true only when every occurrence should change. "
                 "Use match_mode='indentation' only for intentional indentation changes. By default a mismatch writes "
                 "nothing. Correct the failed edit and retry the whole batch. For independent edits that can be saved "
                 "separately, on_mismatch='skip' writes the matches once. Retry only skipped edits. Use returned "

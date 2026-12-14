@@ -38,6 +38,35 @@ class SelfCorrectionEngineTests(unittest.TestCase):
         self.assertIsNotNone(plan)
         self.assertEqual(plan.patched_args["old_string"], "    old \n")
         self.assertEqual(plan.patched_args["new_string"], "")
+        self.assertIn("unique context", plan.notes)
+
+    def test_ambiguous_edit_batch_gets_specific_retry_guidance(self):
+        args = {"path": "index.html", "edits": [{"old_string": "Go", "new_string": "Start"}]}
+        plan = build_repair_plan({
+            "tool_names": ["edit_file"], "tool_args": args,
+            "summary": "Edit 1/1 failed. No changes were written. Found 2 identical occurrences.",
+            "error_type": "VALIDATION",
+        }, current_task="Исправь кнопку")
+        self.assertEqual(plan.suggested_tool_name, "read_file")
+        self.assertEqual(plan.patched_args, args)
+        self.assertIn("unique context", plan.notes)
+        self.assertIn("full corrected batch", plan.notes)
+        self.assertIn("retry only those edits", plan.notes)
+
+    def test_partial_edit_does_not_prepare_saved_edits_for_replay(self):
+        args = {"file_path": "index.html", "on_mismatch": "skip", "edits": [
+            {"old_string": "Go", "new_string": "Go now"},
+            {"old_string": "Old", "new_string": "New"},
+        ]}
+        plan = build_repair_plan({
+            "tool_names": ["edit_file"], "tool_args": args,
+            "summary": "File updated. 1/2 edits matched. Fix and retry only #2.",
+            "error_type": "PARTIAL",
+        }, current_task="Исправь кнопки")
+        self.assertEqual(plan.suggested_tool_name, "read_file")
+        self.assertEqual(plan.original_args, args)
+        self.assertEqual(plan.patched_args, {"path": "index.html"})
+        self.assertIn("retry only skipped edits", plan.llm_guidance)
 
     def test_normalize_filesystem_path_aliases_to_canonical_path(self):
         args, changes = normalize_tool_args(

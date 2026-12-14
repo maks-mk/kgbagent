@@ -133,6 +133,31 @@ def _match_failure_hint(content: str, old_text: str, *, batch_original: str | No
     return hint + guidance
 
 
+def _ambiguous_match_hint(
+    content: str, spans: list[tuple[int, int]], count: int, *, exact: bool,
+) -> str:
+    """Show bounded context from the current edit step without choosing a match."""
+    lines = []
+    examples = []
+    for start, end in spans:
+        line = content.count("\n", 0, start) + 1
+        column = start - content.rfind("\n", 0, start)
+        lines.append(str(line))
+        before = content[max(0, start - 48):start].replace("\r\n", "\n")
+        after = content[end:end + 48].replace("\r\n", "\n")
+        examples.append(
+            f"{line}:{column} before={json.dumps(before, ensure_ascii=False)} "
+            f"after={json.dumps(after, ensure_ascii=False)}"
+        )
+    kind = "identical" if exact else "indentation-adjusted"
+    return (
+        f"Found {count} {kind} occurrences. Match lines (up to 3): {', '.join(lines)}. "
+        "Add unique neighboring text to old_string and preserve it in new_string. "
+        "Use replace_all=true only if every match should change.\n"
+        + "\n".join(examples)
+    )
+
+
 def _realign_indentation(
     file_lines: list[str],
     match_idx: int,
@@ -221,22 +246,18 @@ def _apply_text_edit(
             pattern = _exact_text_pattern(old_text)
             warnings.append("read_file line-number prefixes were removed before applying the edit. Verify the diff carefully.")
     count = 0
-    starts = []
+    spans = []
     previous_end = 0
     for candidate in re.finditer(f"(?=({pattern.pattern}))", content):
         if candidate.start() < previous_end:
             raise _EditMismatch("Exact matches overlap; provide a non-overlapping target block.")
         previous_end = candidate.end(1)
-        if not replace_all and len(starts) < 3:
-            starts.append(candidate.start())
+        if not replace_all and len(spans) < 3:
+            spans.append(candidate.span(1))
         count += 1
     if count:
         if count > 1 and not replace_all:
-            lines = ", ".join(str(content.count("\n", 0, start) + 1) for start in starts)
-            raise _EditMismatch(
-                f"Found {count} identical occurrences. Add context or set replace_all=true. "
-                f"Match lines (up to 3): {lines}."
-            )
+            raise _EditMismatch(_ambiguous_match_hint(content, spans, count, exact=True))
 
         def replacement(match):
             newline = "\r\n" if "\r\n" in match.group() else ("\r\n" if "\r\n" in content else "\n")
@@ -273,8 +294,6 @@ def _apply_text_edit(
     if not matches:
         hint = _match_failure_hint(content, old_text, batch_original=batch_original)
         raise _EditMismatch(f"No leading-indentation match for old_string. {hint}".rstrip())
-    if len(matches) > 1 and not replace_all:
-        raise _EditMismatch(f"Found {len(matches)} occurrences. Add context or set replace_all=true.")
     if any(right < left + search_len for left, right in zip(matches, matches[1:])):
         raise _EditMismatch("Indentation matches overlap; provide a non-overlapping target block.")
 
@@ -284,15 +303,23 @@ def _apply_text_edit(
     for line in raw_lines:
         starts.append(cursor)
         cursor += len(line) + 1
-    updated = content
-    for index in reversed(matches):
+
+    def match_span(index: int) -> tuple[int, int]:
         end_line = index + search_len - 1
         end = starts[end_line] + len(raw_lines[end_line])
         if trailing_newline:
             end += 1
         elif end_line + 1 < len(raw_lines) and raw_lines[end_line].endswith("\r"):
             end -= 1
-        begin = starts[index]
+        return starts[index], end
+
+    if len(matches) > 1 and not replace_all:
+        spans = [match_span(index) for index in matches[:3]]
+        raise _EditMismatch(_ambiguous_match_hint(content, spans, len(matches), exact=False))
+
+    updated = content
+    for index in reversed(matches):
+        begin, end = match_span(index)
         matched = content[begin:end]
         newline = "\r\n" if "\r\n" in matched else ("\r\n" if "\r\n" in content else "\n")
         replacement_lines = _realign_indentation(file_lines, index, search_len, new_text.split("\n"))

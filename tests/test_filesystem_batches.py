@@ -989,6 +989,61 @@ def test_batch_reuses_validation_only_within_one_call(manager, workspace):
         assert count.call_count == 2
 
 
+def test_ambiguous_html_batch_can_retry_with_unique_context(tools, workspace):
+    target = workspace / "index.html"
+    lines = [f"<p>{i}</p>" for i in range(1, 191)]
+    lines[6:8] = ["<header>", "<button>Go</button>"]
+    lines[188:190] = ["<footer>", "<button>Go</button>"]
+    original = "\r\n".join(lines).encode()
+    target.write_bytes(original)
+    edits = [{"old_string": "<button>Go</button>", "new_string": "<button>Start</button>"}]
+    edits.extend({"old_string": f"<p>{i}</p>", "new_string": f"<b>{i}</b>"} for i in range(10, 19))
+    result = tools.edit_file_tool.invoke({"path": target.name, "edits": edits})
+    assert result.startswith("ERROR[VALIDATION]: Edit 1/10 failed")
+    assert "No changes were written. Retry the full batch" in result
+    assert "Match lines (up to 3): 8, 190" in result
+    assert '<header>\\n"' in result and '<footer>\\n"' in result
+    assert "preserve it in new_string" in result and "only if every match" in result
+    assert target.read_bytes() == original
+
+    edits[0] = {key: "<footer>\n" + value for key, value in edits[0].items()}
+    result = tools.edit_file_tool.invoke({"path": target.name, "edits": edits})
+    assert "10 replacement(s)" in result
+    lines[189] = "<button>Start</button>"
+    lines[9:18] = [f"<b>{i}</b>" for i in range(10, 19)]
+    assert target.read_bytes() == "\r\n".join(lines).encode()
+
+
+def test_ambiguous_same_line_shows_bounded_staged_context(workspace):
+    target = workspace / "sample.txt"
+    original = b"head\nfoo foo foo foo" + b"x" * 10000
+    target.write_bytes(original)
+    result = editing.edit_text_file(target, target.name, edits=[
+        {"old_string": "head", "new_string": "staged\nextra"},
+        {"old_string": "foo", "new_string": "bar"},
+    ])
+    assert "Found 4 identical occurrences" in result
+    assert '3:1 before="staged\\nextra\\n"' in result
+    assert '3:5 before=' in result and '3:9 before=' in result
+    assert result.count(' before=') == 3 and len(result) < 1000
+    assert target.read_bytes() == original
+
+
+def test_skip_ambiguous_indentation_shows_matching_spans(manager, workspace):
+    target = workspace / "sample.py"
+    original = b"a:\r\n    run()\r\nb:\r\n  run()\r\nend"
+    target.write_bytes(original)
+    result = manager.edit_file(target.name, on_mismatch="skip", edits=[
+        {"old_string": "\trun()\n", "new_string": "\tgo()\n", "match_mode": "indentation"},
+        {"old_string": "end", "new_string": "done"},
+    ])
+    assert result.startswith("ERROR[PARTIAL]: File updated. 1/2 edits matched. Fix and retry only #1.")
+    assert "Match lines (up to 3): 2, 4" in result
+    assert '2:1 before="a:\\n" after="b:' in result
+    assert '4:1 before=' in result and 'after="end"' in result
+    assert target.read_bytes() == original.replace(b"end", b"done")
+
+
 def test_edit_mismatch_includes_short_current_block_and_ambiguous_lines(manager, workspace):
     original = b"def run():\r\n    return 2\r\n\r\nother()\r\nother()\r\n"
     target = workspace / "sample.py"

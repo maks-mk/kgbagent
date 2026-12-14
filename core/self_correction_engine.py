@@ -31,7 +31,6 @@ class RepairPlan:
         return not self.terminal_reason and self.strategy != "external_block"
 
 _PATH_LIKE_FIELDS = frozenset({"path", "file_path", "dir_path", "source", "destination", "cwd", "paths"})
-_EDIT_TARGET_FIELDS = frozenset({"old_string", "new_string"})
 _CANONICAL_PATH_TOOL_NAMES = frozenset(
     {
         "read_file",
@@ -155,13 +154,20 @@ def _build_recoverable_validation_notes(
                 "Use the latest file context and task history to infer the missing edit target. "
                 "Read only missing lines if needed, then retry edit_file with a complete exact patch.",
             )
-        if all(str(tool_args.get(field) or "").strip() for field in _EDIT_TARGET_FIELDS):
-            return (
-                suggested_tool,
+        if tool_args.get("edits") or (tool_args.get("old_string") and tool_args.get("new_string") is not None):
+            notes = (
                 "Check the returned mismatch details and any current block against the intended change. "
-                "Read only missing lines if the target is still uncertain. Then retry edit_file with a corrected "
-                "exact block. Do not repeat the same patch unchanged.",
+                "Read only missing lines if the target is still uncertain. For repeated text, include unique "
+                "context in old_string and preserve it in new_string. "
             )
+            if tool_args.get("edits"):
+                notes += (
+                    "For a failed atomic batch, account for earlier edits and retry edit_file with the full "
+                    "corrected batch. If skipped edits are listed, retry only those edits."
+                )
+            else:
+                notes += "Then retry edit_file with a corrected exact block. Do not repeat the same patch unchanged."
+            return suggested_tool, notes
     return (
         suggested_tool,
         "The validation error is model-recoverable. Review the latest tool failure, fix the arguments, "
@@ -350,6 +356,22 @@ def build_repair_plan(
             max_auto_repairs=max_auto_repairs,
             terminal_reason="workspace_boundary_violation",
             safety_violation=True,
+        )
+
+    if tool_name == "edit_file" and error_type == "PARTIAL":
+        # Never offer an already partially applied batch as prepared arguments.
+        path = patched_args.get("path")
+        return _repair_plan(
+            strategy="llm_replan",
+            reason="partial_edit_batch",
+            fingerprint=fingerprint,
+            tool_name=tool_name,
+            suggested_tool_name="read_file" if path else "list_directory",
+            original_args=original_args,
+            patched_args={"path": path} if path else {},
+            notes="The matched edits were saved. Check the reported skipped indices and the current text.",
+            max_auto_repairs=max_auto_repairs,
+            llm_guidance="Correct and retry only skipped edits. Do not replay the original batch.",
         )
 
     if tool_name == "cli_exec" and str(original_args.get("command") or "").strip():
