@@ -310,6 +310,94 @@ def test_edit_preserves_bom_and_untouched_mixed_newlines(workspace):
     assert target.read_bytes() == original.replace(b"value=1", b"value=2")
 
 
+@pytest.mark.parametrize("mode", ["exact", "indentation"])
+def test_edit_preserves_endings_inside_match_with_insertions(workspace, mode):
+    target = workspace / "mixed.txt"
+    target.write_bytes(b"\xef\xbb\xbfstart\r\n  keep\r\n  old\n  tail\r\nend\n")
+    indent = "  " if mode == "exact" else "\t"
+    old = f"{indent}keep\n{indent}old\n{indent}tail\n"
+    new = f"{indent}keep\n{indent}new\n{indent}added\n{indent}tail\n"
+    result = editing.edit_text_file(target, target.name, old, new, match_mode=mode)
+    assert result.startswith("Success")
+    assert target.read_bytes() == b"\xef\xbb\xbfstart\r\n  keep\r\n  new\n  added\r\n  tail\r\nend\n"
+
+
+def test_edit_uses_dominant_endings_for_insertion_and_each_match(workspace):
+    target = workspace / "mixed.txt"
+    target.write_bytes(b"first\r\nold\r\nold\nend\nlast\n")
+    editing.edit_text_file(target, target.name, "old\n", "new\n", replace_all=True)
+    editing.edit_text_file(target, target.name, "last", "extra\nlast")
+    assert target.read_bytes() == b"first\r\nnew\r\nnew\nend\nextra\nlast\n"
+
+
+def test_edit_line_ending_only_requires_literal_match(workspace):
+    target = workspace / "mixed.txt"
+    target.write_bytes(b"a\r\na\n")
+    result = editing.edit_text_file(target, target.name, "a\n", "a\r\n")
+    assert result.startswith("Success")
+    assert target.read_bytes() == b"a\r\na\r\n"
+    assert editing.edit_text_file(target, target.name, "a\n", "a\r\n").startswith("ERROR")
+    assert target.read_bytes() == b"a\r\na\r\n"
+
+
+def test_edit_never_splits_crlf_on_leading_lf(manager, workspace):
+    target = workspace / "mixed.txt"
+    target.write_bytes(b"a\r\nb\nc")
+    assert manager.edit_file(target.name, "\nb", "\r\nb").startswith("ERROR")
+    assert manager.edit_file(target.name, "\nc", "\r\nc").startswith("Success")
+    assert target.read_bytes() == b"a\r\nb\r\nc"
+
+
+def test_identical_typographic_arguments_cannot_normalize_content(manager, workspace):
+    target = workspace / "quotes.txt"
+    target.write_bytes("a—b".encode())
+    result = manager.edit_file(target.name, "a-b", "a-b", match_mode="typographic")
+    assert result.startswith("ERROR")
+    assert target.read_bytes() == "a—b".encode()
+
+
+def test_typographic_edit_is_opt_in_and_prefers_exact_matches(tools, workspace):
+    target = workspace / "quotes.txt"
+    target.write_bytes('“one” — two\r\n"one" - two\n'.encode())
+    payload = {"path": target.name, "old_string": '"one" - two', "new_string": "literal"}
+    result = tools.edit_file_tool.invoke({**payload, "match_mode": "typographic"})
+    assert result.startswith("Success") and "Warning" not in result
+    assert target.read_bytes() == '“one” — two\r\nliteral\n'.encode()
+    assert tools.edit_file_tool.invoke(payload).startswith("ERROR")
+    result = tools.edit_file_tool.invoke({"path": target.name, "edits": [{
+        "old_string": payload["old_string"], "new_string": "changed", "match_mode": "typographic",
+    }]})
+    assert "Warning" in result and "typographic" in result
+    assert target.read_bytes() == b"changed\r\nliteral\n"
+
+
+def test_typographic_match_checks_uniqueness_and_whole_line_trailing_spaces(manager, workspace):
+    target = workspace / "quotes.txt"
+    original = "  it’s\u00a0ok  \r\n  it‘s ok\t\n  it's  ok \n".encode()
+    target.write_bytes(original)
+    args = (target.name, "  it's ok\n", "  done\n")
+    assert manager.edit_file(*args, match_mode="typographic").startswith("ERROR")
+    assert target.read_bytes() == original
+    result = manager.edit_file(*args, match_mode="typographic", replace_all=True)
+    assert "2 replacement(s)" in result
+    assert target.read_bytes() == b"  done\r\n  done\n  it's  ok \n"
+
+
+def test_edit_miss_reports_already_applied_without_writing(manager, workspace):
+    target = workspace / "code.txt"
+    target.write_bytes(b"unique replacement already present\r\n")
+    result = manager.edit_file(target.name, "missing", "unique replacement already present\n")
+    assert result.startswith("ERROR") and "already applied" in result
+    assert target.read_bytes() == b"unique replacement already present\r\n"
+
+
+def test_edit_rejects_nul_content(manager, workspace):
+    target = workspace / "data.txt"
+    target.write_bytes(b"old\x00text")
+    assert manager.edit_file(target.name, "old", "new").startswith("ERROR")
+    assert target.read_bytes() == b"old\x00text"
+
+
 def test_repeated_matches_need_replace_all(workspace):
     target = workspace / "sample.txt"
     target.write_bytes(b"same same")
@@ -571,12 +659,15 @@ def test_long_line_preview_centers_on_difference(workspace):
 
 def test_fallback_anchor_keeps_ambiguous_locations_bounded(workspace):
     target = workspace / "sample.py"
-    original = b"def run():\n    return current_value\n" * 10
+    original = b"".join(f"def run():\n    return value_{i}\n".encode() for i in range(10))
     target.write_bytes(original)
     with mock.patch.object(editing, "atomic_write_text") as write:
         result = editing.edit_text_file(target, "sample.py", "def run():\n    return stale_value\n", "changed()\n")
     assert "Possible target blocks start at lines 1, 3, 5 (up to 3 shown)" in result
     assert "no block was selected" in result
+    assert result.count("Near line ") == 3
+    for i in range(3):
+        assert f"found '    return value_{i}'" in result
     assert "First differing" not in result
     write.assert_not_called()
     assert target.read_bytes() == original
@@ -600,6 +691,42 @@ def test_match_failure_diagnostics_are_bounded(workspace):
     assert result.startswith("ERROR[VALIDATION]")
     assert "Possible target starts at line 2" in result
     assert len(result) < 1500
+    assert target.read_bytes() == original
+
+
+def test_batch_mismatch_detects_overlapping_edits_even_with_shared_lines(workspace):
+    target = workspace / "sample.py"
+    original = b"def a():\r\n    return compute_result()\r\ndef b():\r\n    return compute_result()\r\n"
+    target.write_bytes(original)
+    result = editing.edit_text_file(target, target.name, edits=[
+        {"old_string": "def b():", "new_string": "def c():"},
+        {"old_string": "def b():\n    return compute_result()", "new_string": "changed"},
+    ])
+    assert "An earlier edit changed the original match" in result
+    assert "Possible starts" not in result
+    assert target.read_bytes() == original
+
+
+def test_stale_batch_uses_distinctive_line_over_long_repeated_line(workspace):
+    target = workspace / "sample.py"
+    original = b"def a():\n    log_current_state()\n    first()\ndef b():\n    log_current_state()\n    second()\n"
+    target.write_bytes(original)
+    result = editing.edit_text_file(target, target.name, edits=[
+        {"old_string": "def b():\n    log_current_state()\n    stale()", "new_string": "changed"},
+    ])
+    assert "line 6, column 6" in result and "found '    second()'" in result
+    assert target.read_bytes() == original
+
+
+def test_batch_stale_tied_blocks_show_bounded_differences(workspace):
+    target = workspace / "sample.py"
+    original = b"log_current_state()\nfirst()\nlog_current_state()\nsecond()\n"
+    target.write_bytes(original)
+    result = editing.edit_text_file(target, target.name, edits=[
+        {"old_string": "log_current_state()\nstale()", "new_string": "changed"},
+    ])
+    assert "Possible starts at lines 1, 3" in result
+    assert "first()" in result and "second()" in result and len(result) < 600
     assert target.read_bytes() == original
 
 
@@ -740,6 +867,47 @@ def test_single_read_keeps_metadata_within_budget(manager, workspace, budget, nu
         assert "[TRUNCATED LINE]" in result
         assert "To continue:" in result and "offset=1" in result
         assert "[EOF]" not in result
+
+
+@pytest.mark.parametrize("batch", [False, True])
+def test_long_line_size_excludes_number_prefix_and_counts_unicode(manager, workspace, batch):
+    manager.set_policy(SafetyPolicy(max_tool_output=1000))
+    (workspace / "long.txt").write_bytes(("first\r\n" + "я" * 5000 + "\r\nnext").encode())
+    request = {"path": "long.txt", "offset": 1, "show_line_numbers": True}
+    result = manager.read_files([request]) if batch else manager.read_file(**request)
+    assert "[TRUNCATED LINE]" in result and "5000 chars" in result
+    assert "offset=2" in result and len(result) <= 1000
+
+
+def test_directory_pages_use_read_offsets_and_shared_budget(tools, workspace):
+    (workspace / "z-dir").mkdir()
+    for name in ("b.txt", "A.txt", ".hidden"):
+        (workspace / name).write_bytes(b"line one\nline two")
+    page = tools.read_file_tool.invoke({"path": ".", "limit": 2})
+    assert "[DIR] z-dir\n[FILE] A.txt" in page and "offset=2" in page
+    assert "b.txt" not in page and ".hidden" not in page
+    result = tools.read_file_tool.invoke({"limit": 2, "requests": [
+        {"path": ".", "offset": 2, "show_line_numbers": True}, {"path": "A.txt"},
+    ]})
+    assert "     3  [FILE] b.txt" in result and "line one" in result and "line two" not in result
+    assert "[FILE] A.txt" not in result and ".hidden" not in result
+    assert "empty directory" in tools.read_file_tool.invoke({"path": "z-dir"}).lower()
+    assert tools.read_file_tool.invoke({"path": ".", "offset": 3}).startswith("ERROR[VALIDATION]")
+
+
+def test_missing_path_suggestions_are_bounded_and_do_not_read_alternatives(manager, workspace):
+    folder = workspace / "sources"
+    folder.mkdir()
+    for name in ["config1.py", "config2.py", "config3.py", "config4.py", ".config.py"]:
+        (folder / name).write_bytes(b"file contents")
+    result = manager.read_file("sources/config.py")
+    assert result.startswith("ERROR[NOT_FOUND]") and "Did you mean" in result
+    assert len(re.findall(r"config[1-4]\.py", result)) == 3
+    assert "file contents" not in result and ".config.py" not in result
+    result = manager.read_files([{"path": "sorces/config.py"}, {"path": "sources/config1.py"}])
+    assert "Did you mean" in result and "sources" in result.split("--- End request 1")[0]
+    assert "status=OK" in result
+    assert "Did you mean" not in manager.read_file("../outside/config.py")
 
 
 def test_single_read_truncates_at_complete_line_boundary(manager, workspace):
@@ -899,8 +1067,39 @@ def test_batch_read_accepts_empty_top_level_path(tools, workspace, path):
     assert "\ntext\n" in result
 
 
+def test_file_tool_schemas_explain_batch_modes_and_safe_edit_context(tools):
+    read_schema = tools.read_file_tool.get_input_schema().model_json_schema()["properties"]
+    edit_schema = tools.edit_file_tool.get_input_schema().model_json_schema()["properties"]
+    assert "For a batch, set path=null" in read_schema["path"]["description"]
+    assert "Each item needs its own path" in read_schema["requests"]["description"]
+    assert "function header" in edit_schema["old_string"]["description"]
+    assert "Merge overlapping changes into one edit" in tools.edit_file_tool.description
+
+
+@pytest.mark.parametrize("alias", ["path", "file_path", "filepath"])
+def test_batch_read_ignores_repeated_path_without_adding_a_range(tools, workspace, alias):
+    (workspace / "a.txt").write_bytes(b"a1\na2\n")
+    (workspace / "b.txt").write_bytes(b"b1\nb2\n")
+    payload = {"offset": 1, "show_line_numbers": True, "requests": [
+        {"path": "a.txt"}, {"filepath": "b.txt", "offset": 0, "show_line_numbers": False},
+    ]}
+    expected = tools.read_file_tool.invoke(payload)
+    assert expected.count("status=OK") == 2 and "\nb1\nb2\n" in expected
+    assert tools.read_file_tool.invoke({alias: "b.txt", **payload}) == expected
+
+
+def test_batch_read_repeated_path_must_use_same_scope(tools, manager):
+    payload = {"path": "a.txt", "skill": "guide", "requests": [{"path": "a.txt", "skill": None}]}
+    with mock.patch.object(manager.__class__, "read_files", return_value="batch") as read:
+        result = tools.read_file_tool.invoke(payload)
+        assert result.startswith("ERROR[VALIDATION]") and "path=null" in result
+        read.assert_not_called()
+        assert tools.read_file_tool.invoke({**payload, "requests": [{"path": "a.txt"}]}) == "batch"
+    read.assert_called_once_with([{"path": "a.txt", "skill": "guide", "offset": 0, "show_line_numbers": False}], limit=2000)
+
+
 @pytest.mark.parametrize("tool_name,payload", [
-    ("read_file_tool", {"path": "sample.txt", "requests": [{"path": "sample.txt"}]}),
+    ("read_file_tool", {"path": "other.txt", "requests": [{"path": "sample.txt"}]}),
     ("read_file_tool", {"file_path": "other.txt", "requests": [{"path": "sample.txt"}]}),
     ("edit_file_tool", {"path": "sample.txt", "old_string": "old", "edits": [{"old_string": "old", "new_string": "new"}]}),
     ("edit_file_tool", {"path": "sample.txt", "match_mode": "indentation", "edits": [{"old_string": "old", "new_string": "new"}]}),
@@ -1012,6 +1211,17 @@ def test_ambiguous_html_batch_can_retry_with_unique_context(tools, workspace):
     lines[189] = "<button>Start</button>"
     lines[9:18] = [f"<b>{i}</b>" for i in range(10, 19)]
     assert target.read_bytes() == "\r\n".join(lines).encode()
+
+
+def test_ambiguous_edits_expand_identical_nearby_context(workspace):
+    target = workspace / "sample.py"
+    common = "    # " + "x" * 60 + "\n    run()\n" + " " * 60
+    original = ("def first():\n" + common + "\ndef second():\n" + common).encode()
+    target.write_bytes(original)
+    result = editing.edit_text_file(target, target.name, "run()", "go()")
+    assert "Found 2 identical occurrences" in result
+    assert "def first()" in result and "def second()" in result and len(result) < 1100
+    assert target.read_bytes() == original
 
 
 def test_ambiguous_same_line_shows_bounded_staged_context(workspace):

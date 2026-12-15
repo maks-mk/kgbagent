@@ -2,7 +2,7 @@ import sys
 from pathlib import Path
 
 # Agent version (single source of truth)
-AGENT_VERSION = "v0.67.77b"
+AGENT_VERSION = "v0.67.79b"
 
 # Determine the project root directory
 if getattr(sys, 'frozen', False):

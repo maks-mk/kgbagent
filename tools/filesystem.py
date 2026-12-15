@@ -154,9 +154,13 @@ def _resolve_payload_value(data: dict[str, Any], keys: tuple[str, ...]) -> str |
     return None
 
 
+_MATCH_MODE_DESCRIPTION = (
+    "Exact first. 'indentation' adjusts only leading indentation. 'typographic' retries with equivalent "
+    "quotes, dashes and spaces, then ignores trailing spaces/tabs on complete lines."
+)
 _EDIT_TARGET_DESCRIPTION = (
     "Exact current text including whitespace. Omit read_file line numbers/metadata. "
-    "For one match, include unique neighboring text and preserve it in new_string."
+    "For repeated text, include a distinctive nearby line (e.g. function header) in both old_string and new_string."
 )
 
 
@@ -168,13 +172,13 @@ class FileEdit(BaseModel):
     old_string: str = Field(min_length=1, validation_alias=AliasChoices("old_string", *_EDIT_FILE_ALIAS_MAP["old_string"], "from_"), description=_EDIT_TARGET_DESCRIPTION)
     new_string: str = Field(validation_alias=AliasChoices("new_string", *_EDIT_FILE_ALIAS_MAP["new_string"]), description="Replacement text; empty string deletes the match.")
     replace_all: bool = Field(default=False, description="Replace all matches, otherwise require a unique match.")
-    match_mode: Literal["exact", "indentation"] = Field(default="exact", description="Only opt into indentation matching intentionally; internal/trailing whitespace stays exact.")
+    match_mode: Literal["exact", "indentation", "typographic"] = Field(default="exact", description=_MATCH_MODE_DESCRIPTION)
 
 
 class ReadFileRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
-    path: str = Field(min_length=1, validation_alias=AliasChoices("path", *_PATH_ALIASES), description="Text file path.")
+    path: str = Field(min_length=1, validation_alias=AliasChoices("path", *_PATH_ALIASES), description="Text file or directory path.")
     skill: str | None = Field(default=None, min_length=1, description="Indexed skill name. Omit to inherit the call's skill, or use null for a workspace path.")
     offset: int = Field(default=0, ge=0, description="Zero-based starting line; omit to inherit the top-level offset.")
     limit: int = Field(default=2000, ge=1, description="Maximum lines; shares the call's line/output budget.")
@@ -184,12 +188,12 @@ class ReadFileRequest(BaseModel):
 class ReadFileInput(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
-    path: str | None = Field(default=None, validation_alias=AliasChoices("path", *_PATH_ALIASES), description="Single text file path; omit or use null when using requests.")
+    path: str | None = Field(default=None, validation_alias=AliasChoices("path", *_PATH_ALIASES), description="Single file or directory. For a batch, set path=null and put all paths inside requests.")
     skill: str | None = Field(default=None, min_length=1, description="Name from read_skills. Resolves path relative to that skill's SKILL.md. Also sets the default skill for requests.")
     offset: int = Field(default=0, ge=0, description="Zero-based starting line for a single file, or default offset for requests. Explicit per-item offsets take precedence.")
     limit: int = Field(default=2000, ge=1, description="Maximum lines for a single file or shared across all requests.")
     show_line_numbers: bool = Field(default=False, description="Show one-based line numbers for a single file, or by default for requests. Explicit per-item settings take precedence.")
-    requests: list[ReadFileRequest] | None = Field(default=None, min_length=1, max_length=8, description="Read 1-8 known file ranges in order with one shared output/line budget. Use instead of path; per-item offset/show_line_numbers override top-level defaults.")
+    requests: list[ReadFileRequest] | None = Field(default=None, min_length=1, max_length=8, description="Batch only. List 1-8 ranges in order with a shared budget. Each item needs its own path.")
 
 
 class EditFileInput(BaseModel):
@@ -220,9 +224,7 @@ class EditFileInput(BaseModel):
         default=False,
         description="Replace all matches instead of requiring a unique one.",
     )
-    match_mode: Literal["exact", "indentation"] = Field(
-        default="exact", description="Exact by default. Explicit indentation mode allows only leading-indentation adjustment.",
-    )
+    match_mode: Literal["exact", "indentation", "typographic"] = Field(default="exact", description=_MATCH_MODE_DESCRIPTION)
     edits: list[FileEdit] | None = Field(
         default=None, min_length=1, max_length=20,
         description="1-20 replacements in one file. Each sees the text produced by earlier matches. Put old_string/new_string/replace_all/match_mode inside each edit.",
@@ -336,12 +338,10 @@ def read_file_tool(
     path: str | None = None, offset: int = 0, limit: int = 2000, show_line_numbers: bool = False,
     requests: list[ReadFileRequest] | None = None, skill: str | None = None,
 ) -> str:
-    """Read one text file with pagination, or up to 8 file ranges with a shared budget and optional defaults."""
+    """Read text or list directory entries (directories first, hidden names omitted). Use zero-based offset and limit for either. Batch: set path=null and supply requests with one path per range."""
     backend = _get_synced_backend()
     scope = {"skill": skill} if skill is not None else {}
     if requests is not None:
-        if path is not None and path.strip():
-            return format_error(ErrorType.VALIDATION, "Provide either path or requests, not both. For batch reads, put every path inside requests and omit the top-level path (or set it to null).")
         ranges = []
         for item in requests:
             # Keep explicit 0/False overrides while inheriting only omitted fields.
@@ -349,6 +349,16 @@ def read_file_tool(
             if isinstance(request, dict):
                 request = {"offset": offset, "show_line_numbers": show_line_numbers, **scope, **request}
             ranges.append(request)
+        # A repeated path adds no range. Never silently drop a distinct file or scope.
+        if path and path.strip() and not any(
+            isinstance(item, dict) and item.get("path") == path and item.get("skill") == skill
+            for item in ranges
+        ):
+            return format_error(
+                ErrorType.VALIDATION,
+                "Top-level path is absent from requests in this skill scope. Set path=null. "
+                "If you also need that file, include it in requests or read it separately.",
+            )
         return backend.read_files(ranges, limit=limit)
     if not path or not path.strip():
         return format_error(ErrorType.VALIDATION, "Provide path or requests.")
@@ -415,7 +425,7 @@ def edit_file_tool(
     on_mismatch: str = "abort",
     **kwargs: Any,
 ) -> str:
-    """Replace text in one file. Ordered batches are atomic by default."""
+    """Replace unique exact text in one file. LF/CRLF are preserved unless only line endings change (literal match). Merge overlapping changes into one edit. Ordered batches are atomic by default."""
     resolved_path = _resolve_payload_path(
         {"path": path, "file_path": file_path, "filepath": filepath, **kwargs}
     )

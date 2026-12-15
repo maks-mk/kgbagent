@@ -1,7 +1,9 @@
+import difflib
 import errno
 import itertools
 import json
 import os
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Optional, Union
 
@@ -20,6 +22,19 @@ from .pathing import (
     resolve_existing_path,
     resolve_path,
 )
+
+
+def _directory_entries(target: Path, include_hidden: bool = False) -> list[str]:
+    """Keep list_directory and paged reads in the same stable order."""
+    with os.scandir(target) as entries:
+        items = [
+            (not entry.is_dir(follow_symlinks=False), entry.name)
+            for entry in entries
+            if (include_hidden or not entry.name.startswith(".")) and entry.name not in {".DS_Store", "__pycache__"}
+        ]
+    items.sort(key=lambda item: (item[0], item[1].casefold(), item[1]))
+    return [("[FILE] " if is_file else "[DIR] ") + name.replace("\n", r"\n").replace("\r", r"\r")
+            for is_file, name in items]
 
 
 class FilesystemManager:
@@ -97,6 +112,27 @@ class FilesystemManager:
         except Exception as exc:
             return format_error(ErrorType.EXECUTION, str(exc))
 
+    def _missing_path_hint(self, target: Path, *, skill: str | None) -> str:
+        """Suggest sibling names only. Never open a suggested file or leave the permitted root."""
+        try:
+            missing = target
+            while not missing.parent.exists():
+                if skill is not None or missing.parent == missing:
+                    return ""
+                missing = missing.parent
+            parent = self._resolve_path(missing.parent, for_read=True)
+            with os.scandir(parent) as entries:
+                names = (entry.name for entry in entries if not entry.name.startswith(".")
+                         and entry.name != "__pycache__" and not entry.is_symlink()
+                         and (missing == target or entry.is_dir(follow_symlinks=False)))
+                matches = difflib.get_close_matches(missing.name, names, n=3, cutoff=0.65)
+            if not matches:
+                return ""
+            label = f" Missing folder {missing.name!r}." if missing != target else ""
+            return label + " Did you mean " + ", ".join(repr(name) for name in matches) + "?"
+        except (OSError, ValueError):
+            return ""
+
     def _read_file_page(
         self, path: str, offset: int, limit: int, show_line_numbers: bool, char_budget: int,
         *, skill: str | None = None, line_counts: dict | None = None,
@@ -112,24 +148,32 @@ class FilesystemManager:
             read_path = resolve_skill_file(skill, path) if skill is not None else path
             target = self._resolve_path(read_path, for_read=True)
             if not target.exists():
-                return {"error": format_error(ErrorType.NOT_FOUND, f"File '{path}' not found.")}
-            if not target.is_file():
-                raise ValueError(f"'{path}' is not a file.")
-            stats = target.stat()
-            max_size = self.safety_policy.max_file_size if self.safety_policy else DEFAULT_MAX_FILE_SIZE
-            if stats.st_size > max_size:
-                return {"error": format_error(ErrorType.LIMIT_EXCEEDED, f"File is too large ({stats.st_size} bytes). Max: {max_size}.")}
-            if self._is_binary(target):
-                raise ValueError("File binary or unknown encoding.")
-            # Reuse full UTF-8 validation and line counting only within this call.
-            key = (target, stats.st_ino, stats.st_mtime_ns, stats.st_size)
-            if line_counts is None:
-                total_lines = self._count_lines(target)
+                hint = self._missing_path_hint(target, skill=skill)
+                return {"error": format_error(ErrorType.NOT_FOUND, f"File '{path}' not found.{hint}")}
+            if target.is_dir():
+                entries = _directory_entries(target)
+                total_lines = len(entries)
+                size = None
             else:
+                if not target.is_file():
+                    raise ValueError(f"'{path}' is not a file.")
+                stats = target.stat()
+                size = stats.st_size
+                max_size = self.safety_policy.max_file_size if self.safety_policy else DEFAULT_MAX_FILE_SIZE
+                if size > max_size:
+                    return {"error": format_error(ErrorType.LIMIT_EXCEEDED, f"File is too large ({size} bytes). Max: {max_size}.")}
+                if self._is_binary(target):
+                    raise ValueError("File binary or unknown encoding.")
+                # Reuse full UTF-8 validation and line counting only within this call.
+                key = (target, stats.st_ino, stats.st_mtime_ns, size)
+                if line_counts is None:
+                    line_counts = {}
                 if key not in line_counts:
                     line_counts[key] = self._count_lines(target)
                 total_lines = line_counts[key]
             if offset >= total_lines and total_lines > 0:
+                if size is None:
+                    raise ValueError(f"Entry offset {offset} exceeds directory length ({total_lines} entries).")
                 raise ValueError(f"Line offset {offset} exceeds file length ({total_lines} lines).")
             policy_limit = self.safety_policy.max_read_lines if self.safety_policy else DEFAULT_READ_LIMIT
             limit = min(limit, policy_limit)
@@ -137,9 +181,13 @@ class FilesystemManager:
             chars_used = 0
             lines_read = 0
             truncated_line = False
-            with open(target, "r", encoding="utf-8") as file_obj:
-                for index, line in enumerate(itertools.islice(file_obj, offset, offset + limit)):
+            first_line_chars = 0
+            source = nullcontext(entries) if size is None else target.open("r", encoding="utf-8")
+            with source as rows:
+                for index, line in enumerate(itertools.islice(rows, offset, offset + limit)):
                     clean_line = line.rstrip("\n").rstrip("\r")
+                    if index == 0:
+                        first_line_chars = len(clean_line)
                     formatted = f"{offset + index + 1:6}  {clean_line}" if show_line_numbers else clean_line
                     line_chars = len(formatted) + (1 if result else 0)
                     if chars_used + line_chars > char_budget:
@@ -152,8 +200,8 @@ class FilesystemManager:
                     chars_used += line_chars
                     lines_read += 1
             return {"content": "\n".join(result), "offset": offset, "end": offset + lines_read if total_lines else 0,
-                    "total": total_lines, "size": stats.st_size, "limit": limit,
-                    "truncated_line": truncated_line, "lines_read": lines_read}
+                    "total": total_lines, "size": size, "limit": limit,
+                    "first_line_chars": first_line_chars, "truncated_line": truncated_line, "lines_read": lines_read}
         except UnicodeDecodeError:
             return {"error": format_error(ErrorType.VALIDATION, "File is not valid UTF-8. Convert it to UTF-8 before reading.")}
         except FileNotFoundError as exc:
@@ -171,33 +219,35 @@ class FilesystemManager:
         page = self._read_file_page(path, offset, limit, show_line_numbers, budget, skill=skill)
         if "error" in page:
             return self._truncate(page["error"], source="read_file")
-        if page["size"] == 0:
-            message = "System reminder: File exists but has empty contents."
+        directory = page["size"] is None
+        if not page["total"]:
+            message = "Empty directory (no visible entries)." if directory else "System reminder: File exists but has empty contents."
             if len(message) <= budget:
                 return message
             return self._truncate(format_error(ErrorType.LIMIT_EXCEEDED, "Increase MAX_READ_CHARS."), source="read_file")
 
         def footer() -> str:
             metadata = ""
+            unit = "Entries" if directory else "Lines"
+            size = "" if directory else f" ({page['size']} bytes)"
             if page["truncated_line"]:
-                metadata += (f"\n\n[TRUNCATED LINE] Line {offset + 1}: only its prefix is shown. "
-                             "The remainder of this line is omitted; use cli_exec to read character "
-                             "ranges or increase MAX_READ_CHARS.")
+                metadata += (f"\n\n[TRUNCATED LINE] Line {offset + 1} ({page['first_line_chars']} chars). "
+                             "Prefix only. Use cli_exec for character ranges or increase MAX_READ_CHARS.")
             end_index = page["end"]
             if page["total"] > end_index:
                 scope = f", skill={skill!r}" if skill is not None else ""
                 if not page["truncated_line"] and page["lines_read"] == limit:
                     next_range = f"path={path!r}{scope}, offset={end_index}" if scope else f"offset={end_index}"
-                    return (f"\n\n[RANGE COMPLETE] Lines {offset + 1}-{end_index} of {page['total']}. "
+                    return (f"\n\n[RANGE COMPLETE] {unit} {offset + 1}-{end_index} of {page['total']}. "
                             f"Next {next_range} if needed.")
                 remaining = limit - page["lines_read"]
                 next_limit = remaining if 0 < remaining and limit < DEFAULT_READ_LIMIT else page["limit"]
-                metadata += (f"\n\n[TRUNCATED] Showing lines {offset + 1}-{end_index} of {page['total']} "
-                             f"({page['size']} bytes total). "
+                total_size = "" if directory else f" ({page['size']} bytes total)"
+                metadata += (f"\n\n[TRUNCATED] Showing {unit.lower()} {offset + 1}-{end_index} of {page['total']}{total_size}. "
                              f"To continue: read_file(path={path!r}{scope}, offset={end_index}, "
                              f"limit={next_limit}, show_line_numbers={show_line_numbers})")
             elif (offset or show_line_numbers) and not page["truncated_line"]:
-                metadata += f"\n\n[EOF] Lines {offset + 1}-{end_index} of {page['total']} ({page['size']} bytes)."
+                metadata += f"\n\n[EOF] {unit} {offset + 1}-{end_index} of {page['total']}{size}."
             return metadata
 
         # Trim content, never metadata, and preserve complete line boundaries first.
@@ -320,7 +370,10 @@ class FilesystemManager:
                 marker = "... [TRUNCATED ERROR]"
                 error = error[:available - len(marker)] + marker
             return prefix + error + footer, 0, False
-        if not page["size"]:
+        directory = page["size"] is None
+        if directory and not page["total"]:
+            return header + "status=OK; entries=0-0 of 0\nEmpty directory (no visible entries)." + footer, 0, False
+        if page["size"] == 0:
             message = "status=OK; lines=0-0 of 0; bytes=0\nSystem reminder: File exists but has empty contents."
             return header + message + footer, 0, False
         offset = page["offset"]
@@ -341,11 +394,12 @@ class FilesystemManager:
             more = end < page["total"]
             partial = clipped or (more and count < requested)
             status = "TRUNCATED" if partial else "OK"
-            prefix = (f"{header}status={status}; lines={offset + 1}-{end} "
-                      f"of {page['total']}; bytes={page['size']}\n")
+            unit = "entries" if directory else "lines"
+            size = "" if directory else f"; bytes={page['size']}"
+            prefix = f"{header}status={status}; {unit}={offset + 1}-{end} of {page['total']}{size}\n"
             suffix = ""
             if clipped:
-                suffix = "\n[TRUNCATED LINE] Prefix only; remainder omitted."
+                suffix = f"\n[TRUNCATED LINE] Prefix only ({page['first_line_chars']} chars total)."
             if more and partial:
                 next_limit = requested - count if count < requested < DEFAULT_READ_LIMIT else requested
                 suffix += (f"\nTo continue: read_file(path={label}, offset={end}, "
@@ -402,17 +456,8 @@ class FilesystemManager:
             if target.is_file():
                 return f"[FILE] {target.name} ({target.stat().st_size} bytes)"
 
-            results = []
             try:
-                with os.scandir(target) as entries:
-                    ordered = sorted(list(entries), key=lambda entry: (not entry.is_dir(follow_symlinks=False), entry.name.lower()))
-                    for entry in ordered:
-                        if entry.name.startswith(".") and not include_hidden:
-                            continue
-                        if entry.name in {".DS_Store", "__pycache__"}:
-                            continue
-                        prefix = "[DIR] " if entry.is_dir(follow_symlinks=False) else "[FILE]"
-                        results.append(f"{prefix} {entry.name}")
+                results = _directory_entries(target, include_hidden)
             except PermissionError:
                 return format_error(ErrorType.EXECUTION, "Permission denied while accessing directory.")
 

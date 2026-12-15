@@ -47,7 +47,8 @@ The project does not try to compete with AI IDEs by feature count and does not t
 - Exit-code-neutral commands: `grep`, `rg`, `vulture`, `pytest`, `diff`, etc. with a non-zero exit code are not marked as errors — the output is returned with an `Exit Code: N` prefix
 - Stream-interruption recovery with error classification (`rate_limit` / `timeout` / `server_error` / `network`) and exponential backoff with jitter before auto-continue
 - Tools: filesystem (including `download_file`), shell, Tavily web search/fetch, MCP
-- Batch file operations: `read_file` reads up to 8 files or ranges per call, `edit_file` applies up to 20 sequential replacements in one file. Batches are atomic by default. For independent edits, `on_mismatch="skip"` saves the matches and reports the skipped edit numbers for retry.
+- `read_file` pages through files and directories, with up to 8 ranges per call. It can suggest similar names for mistyped paths.
+- `edit_file` applies up to 20 sequential replacements in one file, preserves mixed LF/CRLF endings and supports opt-in typographic matching (`match_mode="typographic"`). Edit batches are atomic by default. For independent edits, `on_mismatch="skip"` saves matching edits and reports the skipped edit numbers. See [file operations](./docs/ARCHITECTURE.md#файловые-операции) (in Russian).
 - Approval pauses before mutating and destructive actions
 - Agent Skills support: extend agent capabilities via external instructions in the `skills/` folder (automatically indexed, loaded on demand)
 - Automatic context summarization for long sessions
@@ -96,14 +97,14 @@ START
   -> summarize        # compact context if the session has grown large
   -> update_step
   -> agent            # LLM decides: answer / call tool / recover
-     -> approval      # pause before a mutating action
+     -> approval      # if the calls require approval
         -> tools
-     -> tools         # execute tool calls (read-only in parallel, the rest sequentially)
-        -> recovery   # if a tool returned an error
+     -> tools         # eligible calls can run in parallel
+        -> recovery   # if open_tool_issue is set
         -> summarize -> update_step
-     -> recovery      # if the agent returned a protocol error or loop
-        -> summarize -> update_step
-        -> END
+     -> recovery      # invalid call, step limit or unresolved issue
+        -> summarize -> update_step  # if the turn should continue
+        -> END                       # otherwise
      -> END
 ```
 

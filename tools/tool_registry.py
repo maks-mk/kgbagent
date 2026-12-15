@@ -743,6 +743,7 @@ class ToolRegistry:
         semaphore: asyncio.Semaphore,
     ):
         async with semaphore:
+            timeout = self.config.mcp_startup_timeout_seconds
             try:
                 from langchain_mcp_adapters.client import MultiServerMCPClient
 
@@ -752,13 +753,18 @@ class ToolRegistry:
                     from tools.mcp_session import PersistentMCPClient
 
                     client = PersistentMCPClient(client, name)
-                return name, client, await client.get_tools(), None
+                tools = await asyncio.wait_for(client.get_tools(), timeout=timeout)
+                return name, client, tools, None
+            except asyncio.TimeoutError as exc:
+                if not str(exc).strip():
+                    exc = TimeoutError(f"MCP startup timed out after {timeout:g}s")
+                return name, None, None, exc
             except Exception as e:
                 return name, None, None, e
 
     @staticmethod
     def _format_mcp_error(err: BaseException) -> str:
-        parts = [str(err)]
+        parts = [str(err).strip() or type(err).__name__]
         seen = set()
         stack = [err]
         while stack:

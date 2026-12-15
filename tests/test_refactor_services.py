@@ -251,6 +251,18 @@ class RefactorServicesTests(unittest.TestCase):
                 self.assertEqual("inspect existing changes" in prompt, can_edit)
                 self.assertEqual("before the first write" in prompt, has_shell)
 
+    def test_runtime_prompt_gives_concrete_file_tool_retry_guidance(self):
+        builder = RuntimePromptPolicyBuilder(config=self._make_config())
+        context = RuntimePromptContext(
+            current_task="Проверь задачу",
+            tools_available=True,
+            active_tool_names=("read_file", "edit_file"),
+        )
+        prompt = "\n".join(str(message.content) for message in builder.build_messages(context))
+        self.assertIn('read_file(path=null, requests=[{"path":"a.py"},{"path":"b.py"}])', prompt)
+        self.assertIn("Merge overlapping changes into one edit", prompt)
+        self.assertIn("unique nearby line in both strings", prompt)
+
     def test_context_builder_keeps_only_workspace_safety_overlay_for_tools(self):
         builder = ContextBuilder(
             config=self._make_config(),

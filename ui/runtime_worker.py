@@ -128,7 +128,6 @@ class AgentRunWorker(QObject):
         self._runtime_profile_id: str = ""
         self.agent_app = None
         self.tool_registry = None
-        self._pending_mcp_server_name = ""
         self.checkpoint_runtime = None
         self.current_session: SessionSnapshot | None = None
         self.ui_run_logger: JsonlRunLogger | None = None
@@ -391,6 +390,7 @@ class AgentRunWorker(QObject):
         self,
         force_new_session: bool = False,
         preserve_session: SessionSnapshot | None = None,
+        enabling_servers: dict[str, bool] | None = None,
     ) -> None:
         self.base_config = runtime_setup.setup_runtime()
         self.config = self.base_config
@@ -412,14 +412,7 @@ class AgentRunWorker(QObject):
             self.config
         )
         self.checkpoint_runtime = getattr(self.tool_registry, "checkpoint_runtime", None)
-        pending_mcp_server = self._pending_mcp_server_name
-        if pending_mcp_server:
-            status = next(
-                (item for item in self.tool_registry.mcp_server_status if item.get("server") == pending_mcp_server),
-                {},
-            )
-            if status.get("error"):
-                raise RuntimeError(str(status["error"]))
+        failed_servers = self._restore_failed_mcp_servers(enabling_servers or {})
         self._set_effective_model_capabilities(getattr(self.tool_registry, "model_capabilities", None))
         self._configure_cli_output_bridge()
         # A runtime rebuild that the user did not ask for (toggling a tool in the
@@ -440,7 +433,7 @@ class AgentRunWorker(QObject):
             ),
         )
 
-        await self._repair_current_session_if_needed()
+        repair_notices = await self._repair_current_session_if_needed()
 
         payload = await build_ui_payload(
             self.config,
@@ -450,11 +443,35 @@ class AgentRunWorker(QObject):
             model_profiles=self.model_profiles,
             model_capabilities=self.model_capabilities,
             agent_app=self.agent_app,
-            include_transcript=True,
+            include_transcript=(
+                preserve_session is None
+                or self.current_session.session_id != preserve_session.session_id
+                or self.current_session.thread_id != preserve_session.thread_id
+                or bool(repair_notices)
+            ),
         )
+        if failed_servers:
+            payload["failed_mcp_changes"] = failed_servers
         self._sync_pending_user_choice_from_payload(payload)
         self.initialized.emit(payload)
         self.session_changed.emit(payload)
+
+    def _restore_failed_mcp_servers(self, previous_states: dict[str, bool]) -> dict[str, str]:
+        if not previous_states:
+            return {}
+        registry = self.tool_registry
+        statuses = {row["server"]: row for row in registry.mcp_server_status}
+        failures = {}
+        for name, previous_enabled in previous_states.items():
+            status = statuses.get(name, {})
+            if status and status.get("enabled", True) and not status.get("error"):
+                continue
+            failures[name] = status.get("error") or "MCP server did not start"
+            # Restore the setting on the new registry without undoing successful changes.
+            registry.set_mcp_server_enabled(name, previous_enabled)
+            if status:
+                status["enabled"] = previous_enabled
+        return failures
 
     def _apply_tool_availability_changes(self, changes: list[dict[str, Any]]) -> None:
         if self._is_busy or self._awaiting_approval or self.tool_registry is None:
@@ -480,6 +497,7 @@ class AgentRunWorker(QObject):
         registry = self.tool_registry
         previous: list[dict[str, Any]] = []
         requires_reinitialize = False
+        enabling_servers = {}
         try:
             for item in normalized:
                 if item["kind"] == "server":
@@ -488,6 +506,8 @@ class AgentRunWorker(QObject):
                     if previous_enabled is None:
                         continue
                     previous.append({**item, "enabled": previous_enabled})
+                    if item["enabled"]:
+                        enabling_servers[item["name"]] = previous_enabled
                     registry.set_mcp_server_enabled(item["name"], item["enabled"])
                     requires_reinitialize = True
                 else:
@@ -497,16 +517,12 @@ class AgentRunWorker(QObject):
                         requires_reinitialize = True
 
             if requires_reinitialize:
-                enabled_servers = [
-                    item["name"]
-                    for item in normalized
-                    if item["kind"] == "server" and item["enabled"]
-                ]
-                self._pending_mcp_server_name = enabled_servers[-1] if enabled_servers else ""
                 # Keep the chat the user is looking at: a just-created session is not
                 # in the session index yet, so re-selecting would restore an older chat.
                 self._run(self._shutdown_async())
-                self._run(self._initialize_async(preserve_session=self.current_session))
+                self._run(self._initialize_async(
+                    preserve_session=self.current_session, enabling_servers=enabling_servers,
+                ))
             else:
                 self._run(self._coordinator.emit_session_payload(include_transcript=False))
         except Exception as exc:
@@ -520,8 +536,6 @@ class AgentRunWorker(QObject):
                 except Exception:
                     logger.exception("Failed to restore tool state after apply failure:")
             self.initialization_failed.emit(f"Failed to apply tool change: {exc}")
-        finally:
-            self._pending_mcp_server_name = ""
 
     @Slot(object)
     def apply_tool_availability_changes(self, changes: object) -> None:

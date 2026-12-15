@@ -665,7 +665,9 @@ class MainWindow(QMainWindow):
         return True
 
     def _handle_initialized(self, payload: dict) -> None:
-        self._apply_runtime_payload(payload, restore_transcript=True)
+        self._apply_runtime_payload(payload, restore_transcript="transcript" in payload)
+        for name, error in payload.get("failed_mcp_changes", {}).items():
+            self.tools_panel.fail_server_pending(error, server_name=name)
         self._set_status_visual("Ready", success=True)
         self._set_input_enabled(True)
         self._handle_checkpoint_notice(payload)
@@ -979,6 +981,7 @@ class MainWindow(QMainWindow):
                 t.get("kind", "tool"),
                 t.get("name", ""),
                 bool(t.get("enabled", True)),
+                t.get("description", ""),
                 tuple((child.get("name", ""), child.get("description", "")) for child in t.get("tools", [])),
             )
             for t in tools

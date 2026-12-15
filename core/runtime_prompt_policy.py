@@ -239,8 +239,8 @@ class RuntimePromptPolicyBuilder:
             )
         if "read_file" in names:
             instructions.append(
-                "For already-known independent text ranges, prefer one read_file call with requests "
-                "(up to 8); ranges share output/line limits. Reuse current file content already in context. "
+                'For known independent ranges, prefer read_file(path=null, requests=[{"path":"a.py"},{"path":"b.py"}]). '
+                "Up to 8 ranges share output/line limits. Reuse current file content already in context. "
                 "Read only missing relevant lines using the next offset. Stop when the needed range is covered, "
                 "even if more of the file exists."
             )
@@ -248,7 +248,7 @@ class RuntimePromptPolicyBuilder:
             instructions.append(
                 "Use edit_file with edits for up to 20 ordered replacements in one file. Match old_string against "
                 "the text left by earlier edits. Copy whitespace exactly and omit read_file line numbers/metadata. "
-                "For repeated text, include unique context in old_string and keep it unchanged in new_string. "
+                "Merge overlapping changes into one edit. For repeated text, keep a unique nearby line in both strings. "
                 "Use replace_all=true only when every occurrence should change. "
                 "Use match_mode='indentation' only for intentional indentation changes. By default a mismatch writes "
                 "nothing. Correct the failed edit and retry the whole batch. For independent edits that can be saved "

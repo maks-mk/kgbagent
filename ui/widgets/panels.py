@@ -434,15 +434,17 @@ class ToolsPanelWidget(QWidget):
         self._pending_servers.clear()
         self._pending_tools.clear()
 
-    def fail_server_pending(self, message: str) -> None:
+    def fail_server_pending(self, message: str, *, server_name: str | None = None) -> None:
         pending_items = [
             ("server", name, previous_enabled)
             for name, previous_enabled in self._pending_servers.items()
+            if server_name is None or name == server_name
         ]
-        pending_items.extend(
-            ("tool", name, previous_enabled)
-            for name, previous_enabled in self._pending_tools.items()
-        )
+        if server_name is None:
+            pending_items.extend(
+                ("tool", name, previous_enabled)
+                for name, previous_enabled in self._pending_tools.items()
+            )
         for kind, name, previous_enabled in pending_items:
             for toggle in self.findChildren(QCheckBox, "ToolAvailabilitySwitch"):
                 if toggle.accessibleName() != f"{name} enabled":
@@ -458,8 +460,10 @@ class ToolsPanelWidget(QWidget):
                 if title is not None and title.text() == name:
                     label.setText("Failed to apply")
                     label.setToolTip(message)
-        self._pending_servers.clear()
-        self._pending_tools.clear()
+        if server_name is None:
+            self.clear_server_pending()
+        else:
+            self._pending_servers.pop(server_name, None)
 
 
 class InspectorPanelWidget(QWidget):

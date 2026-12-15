@@ -71,9 +71,9 @@ class MCPRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.config_path = self.config_dir / "mcp.json"
         self.config_path.write_text("{}", encoding="utf-8")
 
-    def make_config(self):
+    def make_config(self, *, env_file=None):
         return AgentConfig(
-            _env_file=None,
+            _env_file=env_file,
             PROVIDER="openai",
             OPENAI_API_KEY="test-key",
             PROMPT_PATH=ROOT / "prompt.txt",
@@ -241,6 +241,50 @@ class MCPRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.result_data(await registry.tools[0].ainvoke({}))["count"], 1)
         await registry.cleanup()
         self.assertTrue(all(process.returncode is not None for process in processes))
+
+    def test_mcp_startup_timeout_defaults_and_loads_from_env_file(self):
+        self.assertEqual(self.make_config().mcp_startup_timeout_seconds, 30.0)
+        env_file = self.config_dir / ".env"
+        env_file.write_text("MCP_STARTUP_TIMEOUT_SECONDS=2.75\n", encoding="utf-8")
+        with mock.patch.dict(os.environ, {}, clear=True):
+            config = self.make_config(env_file=env_file)
+        self.assertEqual(config.mcp_startup_timeout_seconds, 2.75)
+
+    def test_mcp_startup_timeout_can_be_set_in_environment(self):
+        with mock.patch.dict(os.environ, {"MCP_STARTUP_TIMEOUT_SECONDS": "1.25"}):
+            config = self.make_config()
+        self.assertEqual(config.mcp_startup_timeout_seconds, 1.25)
+
+    async def test_unresponsive_stdio_server_times_out_and_closes_process(self):
+        registry = self.make_registry({
+            "silent": {
+                "transport": "stdio", "command": sys.executable,
+                "args": ["-c", "import sys; sys.stdin.read()"],
+            },
+        })
+        processes = self.track_processes()
+        registry.config.mcp_startup_timeout_seconds = 1
+        with self.assertLogs("tools.tool_registry", level="ERROR"):
+            await asyncio.wait_for(registry._load_mcp_tools(), 10)
+        self.assertIn("timed out", registry.mcp_server_status[0]["error"])
+        self.assertEqual(registry.mcp_clients, [])
+        self.assertEqual(len(processes), 1)
+        self.assertIsNotNone(processes[0].returncode)
+
+    async def test_remote_startup_timeout_does_not_cancel_other_servers(self):
+        cfg = {"transport": "http", "url": "https://example.invalid/mcp"}
+        registry = self.make_registry({"silent": cfg, "broken": cfg})
+        silent = SimpleNamespace(get_tools=asyncio.Event().wait)
+        broken = SimpleNamespace(get_tools=mock.AsyncMock(side_effect=ConnectionError()))
+        registry.config.mcp_startup_timeout_seconds = 0.05
+        with (
+            mock.patch("langchain_mcp_adapters.client.MultiServerMCPClient", side_effect=[silent, broken]),
+            self.assertLogs("tools.tool_registry", level="ERROR"),
+        ):
+            await asyncio.wait_for(registry._load_mcp_tools(), 5)
+        errors = {row["server"]: row["error"] for row in registry.mcp_server_status}
+        self.assertIn("timed out", errors["silent"])
+        self.assertEqual(errors["broken"], "ConnectionError")
 
     async def test_cancelled_batch_closes_servers_already_loaded(self):
         registry = self.make_registry({"ready": {"enabled": True}, "waiting": {"enabled": True}})

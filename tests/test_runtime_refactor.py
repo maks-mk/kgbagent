@@ -4484,6 +4484,7 @@ class RuntimeRefactorTests(unittest.IsolatedAsyncioTestCase):
             mock.patch("ui.runtime_setup.setup_runtime", return_value=config),
             mock.patch("agent.build_agent_app", new=mock.AsyncMock(return_value=(fake_app, tool_registry))),
             mock.patch("core.session_utils.repair_session_if_needed", new=mock.AsyncMock()),
+            mock.patch("ui.runtime_worker.build_ui_payload", new=(build_payload := mock.AsyncMock(return_value={}))),
             mock.patch("ui.runtime_session.Path.cwd", return_value=project_path),
         ):
             await worker._initialize_async(force_new_session=True)
@@ -4491,6 +4492,7 @@ class RuntimeRefactorTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(worker.current_session.session_id, old_session.session_id)
         self.assertNotEqual(worker.current_session.thread_id, old_session.thread_id)
         self.assertEqual(worker.current_session.title, append_project_label("New Chat", project_path))
+        self.assertTrue(build_payload.await_args.kwargs["include_transcript"])
         persisted = SessionStore(session_path).load_active_session()
         self.assertIsNotNone(persisted)
         self.assertEqual(persisted.session_id, worker.current_session.session_id)
@@ -4586,7 +4588,45 @@ class RuntimeRefactorTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.gather(*queued)
 
         worker._shutdown_async.assert_awaited_once_with()
-        worker._initialize_async.assert_awaited_once_with(preserve_session=pending_session)
+        worker._initialize_async.assert_awaited_once_with(preserve_session=pending_session, enabling_servers={})
+
+    async def test_mcp_toggle_rolls_back_only_failed_server_and_reports_error(self):
+        tmp = self._workspace_tempdir()
+        path = tmp / "mcp.json"
+        config = self._make_config(MCP_CONFIG_PATH=path, SESSION_STATE_PATH=tmp / "session.json")
+        worker = gui_runtime.AgentRunWorker()
+        worker.tool_registry = ToolRegistry(config)
+        worker.tool_registry.mcp_config = {name: {"enabled": False} for name in ("broken", "ready")}
+        worker.current_session = SessionStore(config.session_state_path).new_session("sqlite", "demo.sqlite")
+        payloads = []
+        worker.initialized.connect(payloads.append)
+        queued = []
+        worker._run = queued.append
+        build_payload = mock.AsyncMock(return_value={})
+        worker._apply_tool_availability_changes([
+            {"kind": "server", "name": name, "enabled": True} for name in ("broken", "ready")
+        ])
+        live = ToolRegistry(config)
+        live.mcp_config = json.loads(path.read_text(encoding="utf-8"))
+        self.assertTrue(all(row["enabled"] for row in live.mcp_config.values()))
+        live.mcp_server_status = [
+            {"server": "broken", "enabled": True, "error": "startup timed out", "loaded_tools": []},
+            {"server": "ready", "enabled": True, "error": "", "loaded_tools": ["query"]},
+        ]
+        with (
+            mock.patch("ui.runtime_setup.setup_runtime", return_value=config),
+            mock.patch("agent.build_agent_app", new=mock.AsyncMock(return_value=(object(), live))),
+            mock.patch.object(worker, "_repair_current_session_if_needed", new=mock.AsyncMock(return_value=[])),
+            mock.patch("ui.runtime_worker.build_ui_payload", new=build_payload),
+        ):
+            for coro in queued:
+                await coro
+            self.assertEqual(payloads[0]["failed_mcp_changes"], {"broken": "startup timed out"})
+            self.assertFalse(build_payload.await_args.kwargs["include_transcript"])
+        self.assertEqual(live.disabled_mcp_servers, {"broken"})
+        self.assertFalse(live.mcp_config["broken"]["enabled"])
+        self.assertTrue(live.mcp_config["ready"]["enabled"])
+        self.assertEqual(live.mcp_config, json.loads(path.read_text(encoding="utf-8")))
 
     async def test_worker_switch_session_updates_active_snapshot(self):
         tmp = self._workspace_tempdir()

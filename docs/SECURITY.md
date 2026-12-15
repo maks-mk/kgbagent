@@ -4,8 +4,8 @@
 
 - Approvals включены по умолчанию для write, delete, move и process-launch операций
 - Shell-команды классифицируются перед выполнением (read-only / mutating / destructive)
-- MCP tools требуют approval, если `policy.read_only` явно не выставлен в `true`
-- Tool errors переводят выполнение в recovery, не игнорируются
+- При включённых подтверждениях настройка MCP `policy.tools.<tool_name>.read_only` имеет приоритет над `policy.read_only` сервера. Значение `true` разрешает вызов без подтверждения, `false` требует его. Если обе настройки отсутствуют, реестр учитывает подсказки сервера. Без достаточных сведений о режиме чтения требуется подтверждение. См. [политику MCP](MCP.md#policy).
+- После выполнения инструментов граф переходит в `recovery`, если в состоянии осталось открытое событие ошибки (`open_tool_issue`). Иначе он возвращается в `summarize`.
 - Workspace boundary check: мутирующие операции не могут выйти за пределы рабочей папки
 - API keys, bearer tokens и query tokens редактируются из логов через `SensitiveDataFilter`
 - `MAX_BACKGROUND_PROCESSES` ограничивает общее количество фоновых процессов для `cli_exec(background=true)`

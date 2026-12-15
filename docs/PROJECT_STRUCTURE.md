@@ -119,7 +119,7 @@ Provider-адаптеры, вынесенные из `agent.py`. Изолиру�
 - `llm.py` - LLM turn orchestration.
 - `agent.py` - обработка ответа LLM, tool calls, Gemini thought signatures и protocol checks.
 - `tool_preflight.py` - предварительная проверка tool calls перед выполнением.
-- `tools.py` - выполнение tool calls, mixed-mode parallel batch (read-only — параллельно, остальные — последовательно) и сбор `ToolMessage`.
+- `tools.py` - выполнение вызовов инструментов и сбор `ToolMessage`. [Правила параллельного выполнения](ARCHITECTURE.md#параллельное-выполнение-инструментов) определяют состав групп и порядок запуска.
 - `approval.py` - interrupt/approval flow для действий, требующих подтверждения.
 - `recovery.py` - узел восстановления после tool/protocol ошибок.
 - `protocol.py` - protocol guard logic.
@@ -130,7 +130,8 @@ Provider-адаптеры, вынесенные из `agent.py`. Изолиру�
 Инструменты, доступные агенту.
 
 - `tool_registry.py` - центральный реестр tools, metadata и MCP-интеграции.
-- `filesystem.py` - filesystem tools: `read_file`, `read_images`, `write_file`, `edit_file`, `list_directory`, `safe_delete_file`, `safe_delete_directory`, `download_file` (`read_images` возвращает image-блоки, которые провайдер видит как изображения). `read_file` дополнительно принимает пакетные `requests` (до 8 диапазонов или файлов с общим бюджетом), `edit_file` — до 20 последовательных замен в `edits` с проверкой до записи и режимом точного совпадения по умолчанию (`match_mode="indentation"` включается явно). Подробное описание контрактов — в [FILESYSTEM_TOOLS_IMPROVEMENTS.md](../FILESYSTEM_TOOLS_IMPROVEMENTS.md).
+- `mcp_session.py` - `PersistentMCPClient` поддерживает один сеанс на каждый подключённый stdio-сервер на время жизни реестра.
+- `filesystem.py` - публичные инструменты `read_file`, `read_images`, `write_file`, `edit_file`, `list_directory`, `safe_delete_file`, `safe_delete_directory`, `download_file`. `read_file` читает файлы и каталоги постранично, `read_images` возвращает изображения для модели. `edit_file` поддерживает режимы `exact`, `indentation` и `typographic`. Лимиты пакетов и правила записи описаны в разделе [Файловые операции](ARCHITECTURE.md#файловые-операции).
 - `local_shell.py` - `cli_exec`, streaming stdout/stderr в реальном времени, фоновый режим `background=true` (detached-запуск, PID и лог `cli-exec-bg-*.log`), разбор команд и семантика кодов возврата (`tools/shell_semantics.py`), политика таймаутов (`CLI_EXEC_MAX_TIMEOUT_MS`, по умолчанию 600 с) и сохранение полного вывода больших команд в `.agent_state/cli_exec`.
 - `shell_semantics.py` - сегментация командной строки (`;`, `&&`, `||`, `|`, кавычки) и интерпретация «протокольных» кодов возврата (`grep`/`rg`/`vulture`/`pytest`/`diff` и др.), чтобы `rg` внутри аргументов не считался shell-командой.
 - `shell_output.py` - ограниченный head+tail-захват stdout/stderr, запись полного вывода в артефакт и форматирование конверта `<persisted-output>`.
@@ -141,9 +142,9 @@ Provider-адаптеры, вынесенные из `agent.py`. Изолиру�
 
 ### `tools/filesystem_impl/`
 
-- `manager.py` - backend filesystem-операций.
-- `editing.py` - точечное редактирование текстовых файлов.
-- `pathing.py` - нормализация и проверка путей.
+- `manager.py` - `FilesystemManager`, страницы файлов и каталогов, общий бюджет пакетного чтения и подсказки для отсутствующих путей.
+- `editing.py` - поиск совпадений, последовательные замены, проверка результата и формирование diff.
+- `pathing.py` - нормализация и проверка путей, атомарная запись с проверкой исходного содержимого.
 
 ## Директория `ui/`
 
@@ -213,15 +214,11 @@ main.py
   -> tools/*.py
 ```
 
-Ключевой цикл:
+`AgentRuntimeController` запускает `AgentRunWorker`, который передаёт запрос графу. В начале хода граф проверяет размер контекста в `summarize`, увеличивает счётчик шагов в `update_step` и вызывает `agent`.
 
-1. Пользователь отправляет запрос через UI.
-2. `AgentRuntimeController` запускает `AgentRunWorker`.
-3. LangGraph вызывает LLM-узел.
-4. Если LLM вернула `tool_calls`, выполняется `tools`-узел.
-5. Tool results возвращаются в контекст, после чего LLM продолжает или дает финальный ответ.
-6. Streaming/status events отображаются в transcript и status indicator.
-7. Состояние сохраняется через checkpoint/session store.
+При запросе инструментов граф проверяет `MAX_LOOPS` и корректность вызовов. Если требуется подтверждение, перед `tools` выполняется `approval`. После `tools` граф возвращается к `summarize` или переходит в `recovery` при наличии `open_tool_issue`. Полная [схема переходов](ARCHITECTURE.md#runtime-flow) описывает также выходы из `recovery`.
+
+UI получает события потока и статуса. Состояние сохраняется через [контрольные точки и хранилище сессий](ARCHITECTURE.md#сессии-и-checkpoints).
 
 ## Стек технологий
 

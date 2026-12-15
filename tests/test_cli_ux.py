@@ -1558,6 +1558,40 @@ class GuiUxTests(unittest.TestCase):
         self.assertFalse(updated_switch.isChecked())
         self.assertTrue(updated_switch.isEnabled())
 
+    def test_mcp_enable_failure_unlocks_switch_even_on_identical_retry(self):
+        payload = self._snapshot_payload()
+        server = next(row for row in payload["tools"] if row["kind"] == "server")
+        server.update(enabled=False, tools=[], description="MCP server - disabled")
+        self.window._handle_initialized(payload)
+        panel = self.window.tools_panel
+
+        def server_switch():
+            return next(
+                item for item in panel.findChildren(QCheckBox, "ToolAvailabilitySwitch")
+                if item.accessibleName() == "context7 enabled"
+            )
+
+        for _ in range(2):
+            server_switch().setChecked(True)
+            self.assertFalse(server_switch().isEnabled())
+            self.assertEqual(panel.findChild(QLabel, "MCPServerLoadingLabel").text(), "Applying…")
+            server["description"] = "MCP server - error: startup timed out"
+            payload["failed_mcp_changes"] = {"context7": "startup timed out"}
+            self.window._handle_initialized(payload)
+            self.window._handle_session_changed(payload)
+            self.assertFalse(server_switch().isChecked())
+            self.assertTrue(server_switch().isEnabled())
+            label = panel.findChild(QLabel, "MCPServerLoadingLabel")
+            self.assertEqual(label.text(), "Failed to apply")
+            self.assertIn("timed out", label.toolTip())
+
+        server_switch().setChecked(True)
+        self.window._handle_initialized(self._snapshot_payload())
+        self.assertTrue(server_switch().isChecked())
+        self.assertTrue(server_switch().isEnabled())
+        self.assertIsNone(panel.findChild(QLabel, "MCPServerLoadingLabel"))
+        self.assertEqual(self.controller.set_mcp_server_enabled_calls, [("context7", True)] * 3)
+
     def test_mcp_server_switch_error_restores_previous_state(self):
         self.window._handle_initialized(self._snapshot_payload())
         switch = next(
@@ -5033,6 +5067,28 @@ class GuiUxTests(unittest.TestCase):
         self.assertIn("Path: demo.txt", detail_view.toPlainText())
         self.assertIn("New Text: hello", detail_view.toPlainText())
         self.assertNotIn("{", detail_view.toPlainText())
+
+    def test_mcp_runtime_rebuild_without_transcript_keeps_chat_history_in_place(self):
+        payload = self._snapshot_payload()
+        self.window._handle_initialized(payload)
+        self._process_events()
+        transcript = self.window.transcript
+        scrollbar = transcript.scroll.verticalScrollBar()
+        scrollbar.setRange(0, 240)
+        scrollbar.setValue(240)
+        transcript.scroll_to_bottom()
+        self._process_events()
+        scrollbar.setValue(96)
+        self._process_events()
+        self.assertFalse(transcript.auto_follow_enabled)
+        rebuilt = {key: value for key, value in payload.items() if key != "transcript"}
+
+        with mock.patch.object(type(transcript), "load_transcript", autospec=True) as load_transcript:
+            self.window._handle_initialized(rebuilt)
+            self.window._handle_session_changed(rebuilt)
+            load_transcript.assert_not_called()
+
+        self.assertEqual(scrollbar.value(), 96)
 
     def test_transcript_sticky_autofollow_respects_manual_scroll(self):
         scrollbar = self.window.transcript.scroll.verticalScrollBar()

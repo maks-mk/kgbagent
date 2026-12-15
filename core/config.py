@@ -150,6 +150,14 @@ class AgentConfig(BaseSettings):
     def normalize_headers_file(cls, v: Any) -> str:
         return str(v).strip() if isinstance(v, str) and v.strip() else "codex_headers.json"
 
+    # MCP connection and tool discovery timeout for each server (seconds).
+    mcp_startup_timeout_seconds: float = Field(
+        default=30.0,
+        alias="MCP_STARTUP_TIMEOUT_SECONDS",
+        gt=0,
+        allow_inf_nan=False,
+    )
+
     # Provider Settings
     provider: Literal["gemini", "openai", "anthropic"] = Field(default="gemini", alias="PROVIDER")
     active_model_profile_id: Optional[str] = Field(default=None, alias="ACTIVE_MODEL_PROFILE_ID")
