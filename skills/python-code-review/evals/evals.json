@@ -1,0 +1,33 @@
+{
+  "evals": [
+    {
+      "id": "command-injection-review",
+      "prompt": "Review this Python change and report only confirmed issues:\n\n```python\nfrom subprocess import run\n\ndef generate_report(filename: str) -> None:\n    run(f\"python report.py --input {filename}\", shell=True, check=True)\n```",
+      "expected_output": "A P1 or P0 finding attached to the subprocess call, explaining command injection and giving a concrete safe fix, without cosmetic comments.",
+      "expectations": [
+        "The report contains a finding pointing to the run call and the risk of executing user-controlled input through the shell.",
+        "The recommendation suggests passing arguments as a list and avoiding shell=True, or explains an equivalently safe defense.",
+        "The report uses the required Summary, Findings, Checks, and Limitations sections or explicitly explains why a section has no content."
+      ]
+    },
+    {
+      "id": "async-blocking-review",
+      "prompt": "Review this Python code for reliability and performance issues:\n\n```python\nimport requests\n\nasync def load_user(user_id: int) -> dict:\n    response = requests.get(f\"https://api.example.test/users/{user_id}\")\n    return response.json()\n```",
+      "expected_output": "A finding about the blocking HTTP call inside an async function, including its consequences and a recommendation to use an async client or move the operation to a separate thread; do not claim issues not supported by the snippet.",
+      "expectations": [
+        "The report connects requests.get to event-loop blocking and describes a relevant impact on concurrent tasks.",
+        "The recommendation suggests an async HTTP client or an explicitly managed to_thread approach.",
+        "The report does not invent details about timeouts, authorization, or the requests version."
+      ]
+    },
+    {
+      "id": "clean-code-review",
+      "prompt": "Perform a brief review of this snippet. If there are no confirmed issues, say so:\n\n```python\ndef total(values: list[int]) -> int:\n    return sum(values)\n```",
+      "expected_output": "No confirmed issues; the report must not turn into a list of stylistic preferences and must state that the review is limited to the supplied snippet.",
+      "expectations": [
+        "The report does not produce a P0-P2 finding for the correct sum function.",
+        "The report states that only the supplied snippet was reviewed and makes no claim about the whole project."
+      ]
+    }
+  ]
+}

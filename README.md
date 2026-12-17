@@ -13,10 +13,8 @@
 Сборка в portable `.exe` для Windows: `build.bat`
 
 
+https://github.com/user-attachments/assets/4a2264a2-1aa7-436b-9e2e-584dece2c2c1
 
-https://github.com/user-attachments/assets/7d0dc869-1c6f-4394-aaab-ca8eb972fdc5
-
----
 
 ## Цель проекта
 

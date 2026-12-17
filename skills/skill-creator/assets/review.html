@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Skill review</title>
+<style>
+:root{color-scheme:light dark}
+body{font:15px/1.5 system-ui,sans-serif;max-width:900px;margin:0 auto;padding:16px}
+section{border:1px solid #8886;border-radius:8px;padding:12px;margin:12px 0}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#8882;padding:8px;border-radius:6px}
+img{max-width:100%}
+textarea{width:100%;box-sizing:border-box;min-height:70px;font:inherit}
+.fail{color:#d33}.pass{color:#283}
+button{font:inherit;padding:6px 12px;margin-right:8px}
+</style>
+<h1 id="title"></h1>
+<p><button id="save">Download feedback.json</button><button id="reveal">Reveal variants</button></p>
+<div id="runs"></div>
+<script type="application/json" id="data">__DATA__</script>
+<script>
+const data = JSON.parse(document.getElementById('data').textContent);
+const el = (tag, text, cls) => { const n = document.createElement(tag); if (text) n.textContent = text; if (cls) n.className = cls; return n; };
+const boxes = {}, seen = {}, labels = [];
+function files(parent, list) {
+  if (!list.length) parent.append(el('p', 'No output: not run yet or failed.', 'fail'));
+  for (const f of list) {
+    parent.append(el('h4', f.name));
+    if (f.image) { const i = el('img'); i.src = f.image; i.alt = f.name; parent.append(i); }
+    else parent.append(el('pre', f.text));
+  }
+}
+document.getElementById('title').textContent = data.title;
+for (const run of data.runs) {
+  const box = el('section');
+  seen[run.case] = (seen[run.case] || 0) + 1;
+  const name = run.config === 'skill' ? 'with skill' : 'baseline';
+  const head = el('h2', run.case + ', variant ' + (data.blind ? String.fromCharCode(64 + seen[run.case]) : name));
+  labels.push([head, run.case + ', ' + name + ', run ' + run.repeat]);
+  box.append(head, el('pre', run.prompt));
+  files(box, run.files);
+  for (const g of run.grading || [])
+    box.append(el('p', (g.passed ? 'PASS ' : 'FAIL ') + g.text + (g.evidence ? ' (' + g.evidence + ')' : ''), g.passed ? 'pass' : 'fail'));
+  if (run.previous) {
+    const d = el('details');
+    d.append(el('summary', 'Previous iteration'));
+    files(d, run.previous.files);
+    if (run.previous.comment) d.append(el('p', 'Comment: ' + run.previous.comment));
+    box.append(d);
+  }
+  const t = el('textarea'); t.placeholder = 'Feedback';
+  boxes[run.run] = t; box.append(t);
+  document.getElementById('runs').append(box);
+}
+const reveal = document.getElementById('reveal');
+reveal.hidden = !data.blind;
+reveal.onclick = () => labels.forEach(([h, text]) => h.textContent = text);
+document.getElementById('save').onclick = () => {
+  const out = {};
+  for (const [id, t] of Object.entries(boxes)) out[id] = t.value;
+  const a = el('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(out, null, 2)], {type: 'application/json'}));
+  a.download = 'feedback.json'; a.click();
+};
+</script>
+</html>

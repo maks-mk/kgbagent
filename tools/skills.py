@@ -50,7 +50,9 @@ _FRONTMATTER_RE = re.compile(r"^---\s*\n(.*?)\n---\s*\n?", re.DOTALL)
 _DEFAULT_SKILLS_DIR = "skills"
 _REFERENCE_GUIDANCE = (
     'For a linked local text file, call read_file(skill=<skill name>, path=<file path '
-    'relative to SKILL.md>), e.g. path="docs/guide.md". For HTTP(S) pages, use '
+    'relative to SKILL.md>), e.g. path="docs/guide.md". To run a script from a skill, '
+    'use its absolute path under the skill folder shown below with cli_exec; cli_exec '
+    'keeps the user project as its working directory. For HTTP(S) pages, use '
     'fetch_content if available. Open references only when the task needs them.'
 )
 # Soft cap for a single description inside the prompt block. Full text always
@@ -439,10 +441,14 @@ def read_skills(names: list[str]) -> str:
         try:
             content = index.read_manifest(meta.path)
         except (OSError, UnicodeError) as exc:
-            parts.append(f"=== Skill: {name} (folder: {_relative_folder(meta.path)}) ===\n[Unreadable: {exc}]")
+            parts.append(
+                f"=== Skill: {name} (folder: {_relative_folder(meta.path)}; "
+                f"absolute folder: {meta.path.parent.resolve()}) ===\n[Unreadable: {exc}]"
+            )
             continue
         parts.append(
-            f"=== Skill: {name} (folder: {_relative_folder(meta.path)}) ===\n{content}"
+            f"=== Skill: {name} (folder: {_relative_folder(meta.path)}; "
+            f"absolute folder: {meta.path.parent.resolve()}) ===\n{content}"
         )
         loaded = True
 

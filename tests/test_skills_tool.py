@@ -208,7 +208,7 @@ class SkillsToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("# PDF Processing", result)
         # Folder path must be relative to the workspace root, POSIX style.
         self.assertIn("folder: skills/pdf-processing", result)
-        self.assertNotIn(str(self.root), result)
+        self.assertIn(f"absolute folder: {self.skills_dir / 'pdf-processing'}", result)
 
     def test_read_skills_folder_relative_to_skills_dir_when_outside_workspace(self):
         # When the workspace is unrelated to the skills directory (bundled next
@@ -224,7 +224,7 @@ class SkillsToolTests(unittest.IsolatedAsyncioTestCase):
         result = read_skills.invoke({"names": ["pdf-processing"]})
         self.assertIn("# PDF Processing", result)
         self.assertIn("folder: skills/pdf-processing", result)
-        self.assertNotIn(str(self.skills_dir), result)
+        self.assertIn(f"absolute folder: {self.skills_dir / 'pdf-processing'}", result)
         self.assertNotIn(str(elsewhere), result)
 
     def test_read_skills_reports_missing_names(self):
@@ -278,9 +278,9 @@ class SkillsToolTests(unittest.IsolatedAsyncioTestCase):
             manifest = catalog["read_skills"].invoke({"names": ["pdf-processing"]})
             self.assertIn("[Guide](docs/guide.md)", manifest)
             self.assertIn("folder: skiils/pdf-package", manifest)
+            self.assertIn(f"absolute folder: {self.skills_dir / 'pdf-package'}", manifest)
             self.assertIn("read_file(skill=", manifest)
             self.assertIn("fetch_content", manifest)
-            self.assertNotIn(str(self.root), manifest)
             self.assertNotIn("Installed guide", manifest)
             read = catalog["read_file"].invoke
             args = {"skill": "pdf-processing", "path": "docs/guide.md"}
