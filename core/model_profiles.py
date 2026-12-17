@@ -338,6 +338,13 @@ def normalize_profiles_payload(payload: Any) -> dict[str, Any]:
     if raw_llm_api_mode is not None:
         normalized["llm_api_mode"] = raw_llm_api_mode
 
+    raw_disabled_skills = raw_payload.get("disabled_skills")
+    if isinstance(raw_disabled_skills, list):
+        normalized["disabled_skills"] = sorted({
+            name.strip() for name in raw_disabled_skills
+            if isinstance(name, str) and name.strip()
+        })
+
     return normalized
 
 
@@ -495,6 +502,8 @@ def merge_profiles_with_env(existing_payload: Any, env_payload: Any) -> dict[str
         merged_payload["session_size"] = current["session_size"]
     if "llm_api_mode" in current:
         merged_payload["llm_api_mode"] = current["llm_api_mode"]
+    if "disabled_skills" in current:
+        merged_payload["disabled_skills"] = current["disabled_skills"]
     return normalize_profiles_payload(merged_payload)
 
 

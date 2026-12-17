@@ -179,8 +179,8 @@ class MainWindow(QMainWindow):
         central.setObjectName("MainWindowCentral")
         central.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
         root = QVBoxLayout(central)
-        root.setContentsMargins(8, 8, 8, 8)
-        root.setSpacing(6)
+        root.setContentsMargins(8, 0, 8, 0)
+        root.setSpacing(0)
 
         self._build_menu_bar()
         self.workspace = self._build_workspace()
@@ -898,6 +898,11 @@ class MainWindow(QMainWindow):
         dialog_class = self._settings_dialog_factory or ModelSettingsDialog
         dialog = dialog_class(self.model_profiles_payload, self)
         dialog.profiles_saved.connect(self._save_model_profiles_from_dialog)
+        skills_page = getattr(dialog, "skills_page", None)
+        if skills_page is not None:
+            skills_page.refresh_button.clicked.connect(
+                lambda: self._update_env_info(self.current_snapshot)
+            )
         visibility_changed = getattr(dialog, "visibility_changed", None)
         if visibility_changed is not None:
             visibility_changed.connect(self._handle_settings_visibility_changed)

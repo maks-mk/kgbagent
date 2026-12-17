@@ -210,12 +210,15 @@ class SkillsIndex:
         self.ensure_scanned()
         return sorted(self._skills)
 
-    def as_prompt_block(self) -> str:
+    def as_prompt_block(self, disabled_names: set[str] | None = None) -> str:
         """Rendered for injection into the system prompt. Only name+description
         (with optional ``when_to_use``) live here — full instructions load lazily
         through the ``read_skills`` tool."""
         self.ensure_scanned()
-        skills = self._skills
+        skills = {
+            name: meta for name, meta in self._skills.items()
+            if name not in (disabled_names or set())
+        }
         if not skills:
             return ""
 
@@ -328,6 +331,8 @@ def resolve_skill_file(skill: str, path: str) -> Path:
         raise PermissionError("Skill file access is disabled.")
     if not isinstance(skill, str) or not skill.strip():
         raise ValueError("Provide a skill name from read_skills.")
+    if not skill_enabled(skill.strip()):
+        raise PermissionError(f"Skill {skill.strip()!r} is disabled.")
     index = get_skills_index()
     meta = index.get(skill.strip())
     if meta is None:
@@ -348,6 +353,15 @@ def skills_tool_enabled() -> bool:
     return os.environ.get("ENABLE_SKILLS_TOOL", "true").strip().lower() not in {"false", "0", "no", "off"}
 
 
+def get_disabled_skills() -> set[str]:
+    """Names disabled in the effective runtime configuration."""
+    return set(getattr(_RUNTIME.config, "disabled_skills", ()) or ())
+
+
+def skill_enabled(name: str) -> bool:
+    return skills_tool_enabled() and name not in get_disabled_skills()
+
+
 def build_skills_prompt_block() -> str:
     """Build the ``<available_skills>`` prompt layer.
 
@@ -356,7 +370,7 @@ def build_skills_prompt_block() -> str:
     """
     if not skills_tool_enabled():
         return ""
-    return get_skills_index().as_prompt_block()
+    return get_skills_index().as_prompt_block(get_disabled_skills())
 
 
 # --------------------------------------------------------------------------
@@ -403,15 +417,21 @@ def read_skills(names: list[str]) -> str:
     complete SKILL.md content, labeled with its name and folder. Pass that name
     as skill and the local reference as path to read_file when needed.
     """
+    if not skills_tool_enabled():
+        return "Skill access is disabled."
     index = get_skills_index()
     requested = _coerce_names(names)
     parts: list[str] = []
     missing: list[str] = []
+    loaded = False
 
     for name in requested:
         # Names are resolved through the index only; an arbitrary path in the
         # argument (e.g. "../../etc/passwd") cannot be opened — path traversal is
         # impossible by design, such a name simply falls into "Not found".
+        if not skill_enabled(name):
+            parts.append(f"[Skill {name!r} is disabled.]")
+            continue
         meta = index.get(name)
         if meta is None:
             missing.append(name)
@@ -424,9 +444,10 @@ def read_skills(names: list[str]) -> str:
         parts.append(
             f"=== Skill: {name} (folder: {_relative_folder(meta.path)}) ===\n{content}"
         )
+        loaded = True
 
     if missing:
-        available = ", ".join(index.names()) or "(none)"
+        available = ", ".join(name for name in index.names() if skill_enabled(name)) or "(none)"
         parts.append(
             f"[Not found: {', '.join(missing)}. Available skills: {available}]"
         )
@@ -434,7 +455,7 @@ def read_skills(names: list[str]) -> str:
     if not parts:
         return "No skills found."
 
-    if len(missing) < len(requested):
+    if loaded:
         parts.append(_REFERENCE_GUIDANCE)
     result = "\n\n".join(parts)
 

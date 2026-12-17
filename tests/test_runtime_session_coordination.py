@@ -199,6 +199,7 @@ class RuntimeSessionCoordinationTests(unittest.IsolatedAsyncioTestCase):
         model_profiles = {
             "active_profile": "gpt-5",
             "llm_api_mode": "responses",
+            "disabled_skills": ["pdf-processing"],
             "profiles": [
                 {
                     "id": "gpt-5",
@@ -213,3 +214,4 @@ class RuntimeSessionCoordinationTests(unittest.IsolatedAsyncioTestCase):
         result = worker._build_config_for_active_profile(model_profiles)
 
         self.assertEqual(result.llm_api_mode, "responses")
+        self.assertEqual(result.disabled_skills, ["pdf-processing"])

@@ -98,6 +98,56 @@ class SkillsToolTests(unittest.IsolatedAsyncioTestCase):
         registry.sync_working_directory(project)
         return registry, {tool.name: tool for tool in registry.active_tools()}
 
+    def test_disabled_skills_are_hidden_and_cannot_be_read(self):
+        self._write_skill("pdf", VALID_SKILL)
+        self._write_skill("docx", SECOND_SKILL)
+        self._wire_runtime(DISABLED_SKILLS=["pdf-processing"])
+        self.assertNotIn("pdf-processing", build_skills_prompt_block())
+        self.assertIn("docx-writing", build_skills_prompt_block())
+        result = read_skills.invoke({"names": ["pdf-processing", "missing"]})
+        self.assertIn("disabled", result)
+        self.assertNotIn("# PDF", result)
+        self.assertIn("Available skills: docx-writing", result)
+        with self.assertRaises(PermissionError):
+            skills_module.resolve_skill_file("pdf-processing", "SKILL.md")
+        self._wire_runtime(DISABLED_SKILLS=[])
+        self.assertIn("pdf-processing", build_skills_prompt_block())
+        self.assertIn("=== Skill: pdf-processing", read_skills.invoke({"names": ["pdf-processing"]}))
+
+    async def test_skill_switches_apply_to_existing_tools_without_reload(self):
+        self._write_skill("pdf", VALID_SKILL)
+        (self.skills_dir / "pdf" / "guide.md").write_text("PDF guide", encoding="utf-8")
+        registry, catalog = await self._project_tools()
+        read = catalog["read_file"].invoke
+        args = {"skill": "pdf-processing", "path": "guide.md"}
+        self.assertEqual(read(args), "PDF guide")
+
+        registry.reconfigure(self._make_config(DISABLED_SKILLS=["pdf-processing"]))
+        self.assertTrue(read(args).startswith("ERROR[ACCESS_DENIED]"))
+        self.assertIn("disabled", catalog["read_skills"].invoke({"names": ["pdf-processing"]}))
+        self.assertEqual(build_skills_prompt_block(), "")
+
+        registry.reconfigure(self._make_config(DISABLED_SKILLS=[]))
+        self.assertEqual(read(args), "PDF guide")
+        self.assertIn("# PDF Processing", catalog["read_skills"].invoke({"names": ["pdf-processing"]}))
+        self.assertIn("pdf-processing", build_skills_prompt_block())
+
+    def test_reload_discovers_new_skills_and_removes_deleted_ones(self):
+        self._write_skill("pdf", VALID_SKILL)
+        self._wire_runtime()
+        index = skills_module.get_skills_index()
+        self.assertEqual(index.names(), ["pdf-processing"])
+        self._write_skill("docx", SECOND_SKILL)
+        (self.skills_dir / "pdf" / "SKILL.md").unlink()
+        index.reload()
+        self.assertEqual(index.names(), ["docx-writing"])
+        self.assertIn("docx-writing", build_skills_prompt_block())
+
+    def test_all_disabled_skills_produce_empty_prompt(self):
+        self._write_skill("pdf", VALID_SKILL)
+        self._wire_runtime(DISABLED_SKILLS=["pdf-processing"])
+        self.assertEqual(build_skills_prompt_block(), "")
+
     # --- scanning -------------------------------------------------------
 
     def test_index_scans_valid_and_skips_invalid_skills(self):

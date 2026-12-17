@@ -204,6 +204,7 @@ class AgentConfig(BaseSettings):
     model_supports_tools: bool = Field(default=True, alias="MODEL_SUPPORTS_TOOLS")
     enable_filesystem_tools: bool = Field(default=True, alias="ENABLE_FILESYSTEM_TOOLS")
     enable_skills_tool: bool = Field(default=True, alias="ENABLE_SKILLS_TOOL")
+    disabled_skills: list[str] = Field(default_factory=list, alias="DISABLED_SKILLS")
     enable_shell_tool: bool = Field(default=False, alias="ENABLE_SHELL_TOOL")
     enable_approvals: bool = Field(default=True, alias="ENABLE_APPROVALS")
     enable_text_tool_call_recovery: bool = Field(default=False, alias="ENABLE_TEXT_TOOL_CALL_RECOVERY")

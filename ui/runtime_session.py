@@ -318,6 +318,8 @@ class RuntimeSessionCoordinator:
             mode = str(llm_api_mode).strip().lower()
             if mode in {"chat", "responses"}:
                 overrides["llm_api_mode"] = mode
+        if "disabled_skills" in model_profiles:
+            overrides["disabled_skills"] = list(model_profiles["disabled_skills"])
         base_values.update(overrides)
         return base.__class__(**base_values)
 

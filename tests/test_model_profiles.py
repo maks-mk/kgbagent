@@ -21,6 +21,15 @@ class ModelProfilesTests(unittest.TestCase):
         self._tmpdir.mkdir(parents=True, exist_ok=True)
         self.addCleanup(lambda: shutil.rmtree(self._tmpdir, ignore_errors=True))
 
+    def test_disabled_skills_survive_store_and_env_merge(self):
+        store = ModelProfileStore(self._tmpdir / "config.json")
+        store.save({"profiles": [], "disabled_skills": ["pdf", "pdf", " docx "]})
+        payload = store.load_or_initialize(env={"PROVIDER": "openai", "OPENAI_MODEL": "gpt-4o"})
+        self.assertEqual(payload["disabled_skills"], ["docx", "pdf"])
+        self.assertEqual(store.load()["disabled_skills"], ["docx", "pdf"])
+        payload["disabled_skills"] = []
+        self.assertEqual(store.save(payload)["disabled_skills"], [])
+
     def test_generate_profile_id_uses_api_domain_consonants(self):
         self.assertEqual(generate_profile_id("gpt-4o", set(), "https://api.openai.com/v1"), "opn/gpt-4o")
         self.assertEqual(generate_profile_id("model_name", set(), "openai.com"), "opn/model_name")

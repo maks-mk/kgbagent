@@ -8,25 +8,6 @@
       "read_only": true
     }
   },
-  "open-computer-use": {
-    "command": "npx",
-    "args": [
-      "-y",
-      "@qwen-code/open-computer-use",
-      "mcp"
-    ],
-    "transport": "stdio",
-    "enabled": false
-  },
-  "winapp-mcp": {
-    "command": "npx",
-    "args": [
-      "-y",
-      "winapp-mcp"
-    ],
-    "transport": "stdio",
-    "enabled": false
-  },
   "ddg-search": {
     "command": "uvx",
     "args": [
@@ -35,7 +16,7 @@
       "duckduckgo-mcp-server"
     ],
     "transport": "stdio",
-    "enabled": true,
+    "enabled": false,
     "policy": {
       "read_only": true
     }

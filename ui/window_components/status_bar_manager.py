@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtWidgets import QLabel, QStatusBar
 
+from tools.skills import get_skills_index, skill_enabled
+
 @dataclass(frozen=True)
 class StatusBarBuildResult:
     status_bar: QStatusBar
@@ -82,14 +84,15 @@ class StatusBarManager:
             self.window.model_chip.setToolTip("No models configured")
 
         tools_count = snapshot.get("tools_count", 0)
+        skills_count = sum(skill_enabled(name) for name in get_skills_index().names())
         # Show which provider transport is live right now (chat vs responses API) so a
         # silent switch in Settings is visible without opening the Inspector.
         api_mode = str(snapshot.get("llm_api_mode") or "chat").strip().lower() or "chat"
         provider = str(snapshot.get("provider") or "").strip() or "unknown"
         self.window.runtime_meta_label.setText(
-            f"Workdir: {cwd_display}   |   Model: {model}   |   Tools: {tools_count}   |   API: {api_mode}"
+            f"Workdir: {cwd_display}   |   Model: {model}   |   Tools: {tools_count}   |   Skills: {skills_count}   |   API: {api_mode}"
         )
         self.window.runtime_meta_label.setToolTip(
-            f"Workdir: {cwd}\nModel: {model}\nTools: {tools_count}\n"
+            f"Workdir: {cwd}\nModel: {model}\nTools: {tools_count}\nSkills: {skills_count}\n"
             f"Provider: {provider}\nLLM API mode: {api_mode}"
         )

@@ -61,6 +61,7 @@ from core.model_profiles import (
 )
 from core.text_utils import build_tool_ui_labels
 from ui.theme import SAVED_BUTTON_TEXT, SAVE_BUTTON_TEXT, TEXT_ERROR, TEXT_MUTED, TEXT_PRIMARY
+from .skills_settings import SkillsSettingsPage
 from .foundation import (
     CollapsibleSection,
     CopySafePlainTextEdit,
@@ -434,17 +435,23 @@ class ModelSettingsDialog(QDialog):
 
         self.tabs = QTabWidget()
         self.tabs.setAccessibleName("Settings tabs")
-        self.tabs.setAccessibleDescription("Switch between model settings and future settings")
+        self.tabs.setAccessibleDescription("Switch between model, skills, and advanced settings")
         self.models_page = QWidget()
         self.models_page.setAccessibleName("Models settings")
         models_page_layout = QVBoxLayout(self.models_page)
         models_page_layout.setContentsMargins(0, 0, 0, 0)
         models_page_layout.setSpacing(0)
+        from tools.skills import get_disabled_skills
+
+        self.skills_page = SkillsSettingsPage(
+            set(normalized.get("disabled_skills", get_disabled_skills()))
+        )
         self.test_page = QWidget()
-        self.test_page.setAccessibleName("Test settings")
+        self.test_page.setAccessibleName("Advanced settings")
         self._build_test_page()
         self.tabs.addTab(self.models_page, _fa_icon("fa5s.cubes", color=TEXT_MUTED, size=14), "Models")
-        self.tabs.addTab(self.test_page, _fa_icon("fa5s.flask", color=TEXT_MUTED, size=14), "Test")
+        self.tabs.addTab(self.skills_page, _fa_icon("fa5s.book", color=TEXT_MUTED, size=14), "Skills")
+        self.tabs.addTab(self.test_page, _fa_icon("fa5s.sliders-h", color=TEXT_MUTED, size=14), "Advanced")
         root.addWidget(self.tabs, 1)
 
         self.body_splitter = QSplitter(Qt.Horizontal)
@@ -750,6 +757,11 @@ class ModelSettingsDialog(QDialog):
             self.save_button.setIcon(_fa_icon("fa5s.save", color=SAVE_BUTTON_TEXT, size=11))
             self.save_button.setMinimumHeight(24)
         root.addWidget(actions)
+        self.tabs.currentChanged.connect(
+            lambda _index: self.save_button.setEnabled(
+                bool(self._profiles) or self.tabs.currentWidget() is self.skills_page
+            )
+        )
 
         self.add_button.clicked.connect(self._add_profile)
         self.delete_button.clicked.connect(self._delete_selected_profile)
@@ -795,11 +807,17 @@ class ModelSettingsDialog(QDialog):
     def _build_test_page(self) -> None:
         layout = QVBoxLayout(self.test_page)
         layout.setContentsMargins(18, 14, 18, 14)
-        layout.setSpacing(10)
+        layout.setSpacing(12)
+
+        memory_card = QFrame()
+        memory_card.setObjectName("ModelSettingsFormCard")
+        memory_layout = QVBoxLayout(memory_card)
+        memory_layout.setContentsMargins(14, 12, 14, 12)
+        memory_layout.setSpacing(8)
 
         title = QLabel("Session memory")
         title.setObjectName("ModelSettingsSectionTitle")
-        layout.addWidget(title)
+        memory_layout.addWidget(title)
 
         description = QLabel(
             "SESSION_SIZE — estimated input context tokens before the agent summarizes "
@@ -807,7 +825,7 @@ class ModelSettingsDialog(QDialog):
         )
         description.setObjectName("ModelSettingsMeta")
         description.setWordWrap(True)
-        layout.addWidget(description)
+        memory_layout.addWidget(description)
 
         value_row = QHBoxLayout()
         value_row.setSpacing(8)
@@ -815,7 +833,7 @@ class ModelSettingsDialog(QDialog):
         self.session_size_value_label.setObjectName("ModelSettingsMeta")
         value_row.addStretch(1)
         value_row.addWidget(self.session_size_value_label)
-        layout.addLayout(value_row)
+        memory_layout.addLayout(value_row)
 
         self.session_size_slider = QSlider(Qt.Orientation.Horizontal)
         self.session_size_slider.setObjectName("SessionSizeSlider")
@@ -830,7 +848,7 @@ class ModelSettingsDialog(QDialog):
         self.session_size_slider.setSingleStep(1)
         self.session_size_slider.setPageStep(1)
         self.session_size_slider.valueChanged.connect(self._on_session_size_changed)
-        layout.addWidget(self.session_size_slider)
+        memory_layout.addWidget(self.session_size_slider)
 
         # Custom scale: QSlider's built-in ticks are drawn across the full
         # groove width while the handle travels a reduced span (groove minus
@@ -842,12 +860,18 @@ class ModelSettingsDialog(QDialog):
             labels=("10k", "64k", "128k", "192k", "256k"),
             values=(10_000, 64_000, 128_000, 192_000, 256_000),
         )
-        layout.addWidget(self.session_size_scale)
+        memory_layout.addWidget(self.session_size_scale)
+        layout.addWidget(memory_card)
 
-        # --- LLM_API_MODE toggle ---
+        mode_card = QFrame()
+        mode_card.setObjectName("ModelSettingsFormCard")
+        mode_layout = QVBoxLayout(mode_card)
+        mode_layout.setContentsMargins(14, 12, 14, 12)
+        mode_layout.setSpacing(8)
+
         mode_title = QLabel("LLM API mode")
         mode_title.setObjectName("ModelSettingsSectionTitle")
-        layout.addWidget(mode_title)
+        mode_layout.addWidget(mode_title)
 
         mode_description = QLabel(
             "LLM_API_MODE — switch between the chat completions API (unchecked) and the "
@@ -855,7 +879,7 @@ class ModelSettingsDialog(QDialog):
         )
         mode_description.setObjectName("ModelSettingsMeta")
         mode_description.setWordWrap(True)
-        layout.addWidget(mode_description)
+        mode_layout.addWidget(mode_description)
 
         self.llm_api_mode_checkbox = LlmApiModeCheckBox("Use responses API (LLM_API_MODE=responses)")
         self.llm_api_mode_checkbox.setObjectName("LlmApiModeCheckbox")
@@ -864,7 +888,8 @@ class ModelSettingsDialog(QDialog):
             "Enable the responses API; disable to use the chat completions API"
         )
         self.llm_api_mode_checkbox.toggled.connect(self._on_llm_api_mode_toggled)
-        layout.addWidget(self.llm_api_mode_checkbox)
+        mode_layout.addWidget(self.llm_api_mode_checkbox)
+        layout.addWidget(mode_card)
 
         layout.addStretch(1)
 
@@ -1825,7 +1850,7 @@ class ModelSettingsDialog(QDialog):
         # viewport width, honoring wrapped model names (heightForWidth).
         self.profile_list._fit_items_to_viewport()
         if self.save_button is not None:
-            self.save_button.setEnabled(bool(self._profiles))
+            self.save_button.setEnabled(bool(self._profiles) or self.tabs.currentWidget() is self.skills_page)
 
         if not self._profiles:
             self._selected_row = -1
@@ -2168,6 +2193,7 @@ class ModelSettingsDialog(QDialog):
         llm_api_mode = getattr(self, "_llm_api_mode", None)
         if llm_api_mode is not None:
             payload["llm_api_mode"] = str(llm_api_mode)
+        payload["disabled_skills"] = sorted(self.skills_page.disabled_skills)
         return payload
 
     def _persist_profiles(self, message: str) -> bool:
@@ -2186,6 +2212,7 @@ class ModelSettingsDialog(QDialog):
         self._refresh_profile_counts()
         self._set_save_state(str(message or "").strip())
         self.profiles_saved.emit(dict(self._result_payload))
+        self.skills_page._update_status()
         return True
 
     def _restore_save_button_text(self) -> None:
