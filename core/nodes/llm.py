@@ -64,6 +64,7 @@ class LLMMixin:
         invocation_kwargs = anthropic_prompt_cache_kwargs(self.config)
         separate_request_instructions = uses_gpt62_responses(self.config)
         configured_max_attempts = max(1, self.config.max_retries)
+        transient_max_retries = max(0, self.config.llm_transient_max_retries)
         retry_delay = max(0, self.config.retry_delay)
         transient_retry_count = 0
         configured_retry_count = 0
@@ -76,7 +77,7 @@ class LLMMixin:
             run_id=None if state is None else state.get("run_id", ""),
             node=node_name,
             max_attempts=configured_max_attempts,
-            transient_max_retries=len(_TRANSIENT_RETRY_DELAYS),
+            transient_max_retries=transient_max_retries,
             context_messages=len(context),
         )
 
@@ -168,15 +169,17 @@ class LLMMixin:
                     error_details["message"],
                 )
 
-                if is_transient and transient_retry_count < len(_TRANSIENT_RETRY_DELAYS):
+                if is_transient and transient_retry_count < transient_max_retries:
                     transient_retry_count += 1
-                    backoff_delay = _TRANSIENT_RETRY_DELAYS[transient_retry_count - 1]
+                    backoff_delay = _TRANSIENT_RETRY_DELAYS[
+                        min(transient_retry_count - 1, len(_TRANSIENT_RETRY_DELAYS) - 1)
+                    ]
                     self._log_run_event(
                         state,
                         "llm_retry",
                         node=node_name,
                         attempt=transient_retry_count,
-                        max_attempts=len(_TRANSIENT_RETRY_DELAYS),
+                        max_attempts=transient_max_retries,
                         invocation_attempt=invocation_attempt,
                         retry_kind="transient",
                         backoff_seconds=backoff_delay,
@@ -187,7 +190,7 @@ class LLMMixin:
                         request_error_id=error_details["request_error_id"],
                         error=error_details["message"],
                     )
-                    self._emit_provider_retry_status(node_name, transient_retry_count, len(_TRANSIENT_RETRY_DELAYS))
+                    self._emit_provider_retry_status(node_name, transient_retry_count, transient_max_retries)
                     await asyncio.sleep(backoff_delay)
                     continue
 

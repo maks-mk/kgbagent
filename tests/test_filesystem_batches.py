@@ -190,6 +190,33 @@ def test_skip_commits_matches_on_both_sides_of_failure_and_retries_only_failed_e
     assert target.read_bytes() == b"first checked\nfixed\nend\n"
 
 
+def test_batch_rebases_stale_context_when_line_changes_are_independent(workspace):
+    target = workspace / "sample.txt"
+    original = b"header\r\nvalue=1\r\ntail\r\n"
+    target.write_bytes(original)
+    result = editing.edit_text_file(target, "sample.txt", edits=[
+        {"old_string": "header", "new_string": "revised"},
+        {"old_string": "header\nvalue=1", "new_string": "header\nvalue=2"},
+    ])
+    assert result.startswith("Success:")
+    assert "safely reconciled with earlier changes" in result
+    assert target.read_bytes() == b"revised\r\nvalue=2\r\ntail\r\n"
+
+
+def test_batch_rebase_keeps_conflicting_changes_atomic(workspace):
+    target = workspace / "sample.txt"
+    original = b"value=1\n"
+    target.write_bytes(original)
+    result = editing.edit_text_file(target, "sample.txt", edits=[
+        {"old_string": "value=1", "new_string": "value=2"},
+        {"old_string": "value=1", "new_string": "value=3"},
+    ])
+    assert result.startswith("ERROR[VALIDATION]")
+    assert "An earlier edit changed the original match" in result
+    assert "No changes were written" in result
+    assert target.read_bytes() == original
+
+
 def test_atomic_failure_identifies_target_removed_by_an_earlier_edit(workspace):
     target = workspace / "sample.txt"
     target.write_bytes(b"alpha\n")
@@ -1073,6 +1100,8 @@ def test_file_tool_schemas_explain_batch_modes_and_safe_edit_context(tools):
     assert "For a batch, set path=null" in read_schema["path"]["description"]
     assert "Each item needs its own path" in read_schema["requests"]["description"]
     assert "function header" in edit_schema["old_string"]["description"]
+    assert "Each sees text produced by earlier edits" in edit_schema["edits"]["description"]
+    assert "independent line changes are safely rebased" in edit_schema["edits"]["description"]
     assert "Merge overlapping changes into one edit" in tools.edit_file_tool.description
 
 

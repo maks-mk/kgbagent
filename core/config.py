@@ -271,6 +271,12 @@ class AgentConfig(BaseSettings):
 
     # Network / Retry
     max_retries: int = Field(default=3, alias="MAX_RETRIES")
+    llm_transient_max_retries: int = Field(
+        default=3,
+        ge=0,
+        alias="LLM_TRANSIENT_MAX_RETRIES",
+        description="Maximum retries for transient LLM provider errors; 0 disables retries",
+    )
     retry_delay: int = Field(default=2, alias="RETRY_DELAY")
     debug: bool = Field(default=False, alias="DEBUG")
     log_level: str = Field(default="INFO", alias="LOG_LEVEL")

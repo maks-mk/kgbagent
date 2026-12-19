@@ -208,6 +208,7 @@ class RuntimeRefactorTests(unittest.IsolatedAsyncioTestCase):
             "MCP_CONFIG_PATH": Path(__file__).resolve().parents[1] / "tests" / "missing_mcp.json",
             "ENABLE_SEARCH_TOOLS": False,
             "ENABLE_SHELL_TOOL": False,
+            "LLM_TRANSIENT_MAX_RETRIES": 3,
         }
         defaults.update(overrides)
         return AgentConfig(**defaults)

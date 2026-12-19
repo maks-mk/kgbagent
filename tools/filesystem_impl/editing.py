@@ -424,6 +424,64 @@ def _apply_text_edit(
     return updated, len(matches), warnings
 
 
+def _merge_independent_batch_changes(base: str, current: str, intended: str) -> str:
+    """Merge line-disjoint changes against the same batch snapshot."""
+    base_lines = base.splitlines(keepends=True)
+
+    def changes(text: str) -> list[tuple[int, int, list[str]]]:
+        lines = text.splitlines(keepends=True)
+        matcher = difflib.SequenceMatcher(None, base_lines, lines)
+        return [
+            (start, end, lines[replacement_start:replacement_end])
+            for tag, start, end, replacement_start, replacement_end in matcher.get_opcodes()
+            if tag != "equal"
+        ]
+
+    current_changes = changes(current)
+    intended_changes = changes(intended)
+    combined = list(current_changes)
+    for proposed in intended_changes:
+        start, end, replacement = proposed
+        for existing in current_changes:
+            other_start, other_end, other_replacement = existing
+            same_change = (start, end, replacement) == (other_start, other_end, other_replacement)
+            if same_change:
+                break
+            overlaps = (
+                max(start, other_start) < min(end, other_end)
+                or (start == end and other_start <= start <= other_end)
+                or (other_start == other_end and start <= other_start <= end)
+            )
+            if overlaps:
+                raise _EditMismatch("This edit conflicts with an earlier edit; merge the overlapping changes into one edit.")
+        else:
+            combined.append(proposed)
+
+    merged: list[str] = []
+    cursor = 0
+    for start, end, replacement in sorted(combined, key=lambda item: (item[0], item[1])):
+        if start < cursor:
+            raise _EditMismatch("This edit conflicts with an earlier edit; merge the overlapping changes into one edit.")
+        merged.extend(base_lines[cursor:start])
+        merged.extend(replacement)
+        cursor = end
+    merged.extend(base_lines[cursor:])
+    return "".join(merged)
+
+
+def _rebase_batch_edit(
+    current: str, original: str, operation: dict,
+) -> tuple[str, int, list[str]]:
+    """Retry a stale-context batch edit against its snapshot, merging only disjoint lines."""
+    intended, count, warnings = _apply_text_edit(
+        original, operation.get("old_string"), operation.get("new_string"),
+        replace_all=operation.get("replace_all", False), match_mode=operation.get("match_mode", "exact"),
+    )
+    merged = _merge_independent_batch_changes(original, current, intended)
+    warnings = [*warnings, "Batch edit was safely reconciled with earlier changes."]
+    return merged, count, warnings
+
+
 def _skipped_edits_result(skipped: dict[int, str], total: int, *, written: bool) -> str:
     outcome = "File updated." if written else "No changes were written."
     retry = ", ".join(f"#{index}" for index in skipped)
@@ -508,11 +566,19 @@ def edit_text_file(
             try:
                 if not isinstance(operation, dict) or set(operation) - {"old_string", "new_string", "replace_all", "match_mode"}:
                     raise ValueError("Only old_string, new_string, replace_all and match_mode are allowed.")
-                new_content, count, edit_warnings = _apply_text_edit(
-                    new_content, operation.get("old_string"), operation.get("new_string"),
-                    replace_all=operation.get("replace_all", False), match_mode=operation.get("match_mode", "exact"),
-                    batch_original=content if edits is not None else None,
-                )
+                try:
+                    new_content, count, edit_warnings = _apply_text_edit(
+                        new_content, operation.get("old_string"), operation.get("new_string"),
+                        replace_all=operation.get("replace_all", False), match_mode=operation.get("match_mode", "exact"),
+                        batch_original=content if edits is not None else None,
+                    )
+                except _EditMismatch as exc:
+                    if edits is None:
+                        raise
+                    try:
+                        new_content, count, edit_warnings = _rebase_batch_edit(new_content, content, operation)
+                    except _EditMismatch:
+                        raise exc
             except ValueError as exc:
                 if on_mismatch == "skip" and isinstance(exc, _EditMismatch):
                     skipped[index] = str(exc)

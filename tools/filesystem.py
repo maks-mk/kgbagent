@@ -227,7 +227,12 @@ class EditFileInput(BaseModel):
     match_mode: Literal["exact", "indentation", "typographic"] = Field(default="exact", description=_MATCH_MODE_DESCRIPTION)
     edits: list[FileEdit] | None = Field(
         default=None, min_length=1, max_length=20,
-        description="1-20 replacements in one file. Each sees the text produced by earlier matches. Put old_string/new_string/replace_all/match_mode inside each edit.",
+        description=(
+            "1-20 replacements in one file. Read the current file before batching; use its exact text and account for earlier edits in order. "
+            "Each edit sees text produced by earlier edits. When stale context is the only "
+            "mismatch, independent line changes are safely rebased; overlapping edits still fail atomically. "
+            "Put old_string/new_string/replace_all/match_mode inside each edit."
+        ),
     )
     on_mismatch: Literal["abort", "skip"] = Field(
         default="abort",
