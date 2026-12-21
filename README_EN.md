@@ -39,7 +39,7 @@ The project does not try to compete with AI IDEs by feature count and does not t
 
 - Graph runtime on `LangGraph` with bounded recovery and self-correction
 - Mixed-mode parallel tool batch: registered read-only tools (including MCP) and `cli_exec` use a bounded pool (`MAX_PARALLEL_TOOL_CALLS=4`); other calls act as sequential barriers, and results retain their original order
-- GUI: frameless windows, projects and chats in the sidebar, batched rendering of long history, streaming transcript, tool cards, approvals, user-choice cards, attachments
+- GUI: frameless windows, projects and chats in the sidebar, batched rendering of long history, streaming transcript, tool cards, approvals, user-choice cards, attachments, English/Russian interface language switch
 - GUI Session size setting; automatic context compaction is also checked after tool execution
 - Fuzzy replay suppression: the model's repeated preface after a tool call is suppressed even with minor text drift (typos, punctuation)
 - Live CLI output streaming: shell command output is shown in the tool card in real time, not only after completion
@@ -194,4 +194,4 @@ For a portable build, copy `rg.exe` next to the agent executable. If `rg` is not
 | [Model Profiles](./docs/MODEL_PROFILES.md) | Profile management, auto-loading models, API key rotation |
 | [MCP](./docs/MCP.md) | MCP server configuration, policy, example |
 | [Project Structure](./docs/PROJECT_STRUCTURE.md) | Full module map |
-| [Provider Registry](./docs/provider_registry_guide.md) | Adding OpenAI-compatible aggregators |
+| [Provider Registry](./docs/PROVIDER_REGISTRY_GUIDE.md) | Adding OpenAI-compatible aggregators |

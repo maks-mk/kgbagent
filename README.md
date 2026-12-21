@@ -38,7 +38,7 @@ https://github.com/user-attachments/assets/4a2264a2-1aa7-436b-9e2e-584dece2c2c1
 
 - Графовый runtime на `LangGraph` с bounded recovery и self-correction
 - Mixed-mode parallel tool batch: зарегистрированные read-only инструменты (включая MCP) и `cli_exec` выполняются ограниченным пулом (`MAX_PARALLEL_TOOL_CALLS=4`); остальные вызовы служат последовательными барьерами, результаты сохраняют исходный порядок
-- GUI: безрамочные окна, проекты и чаты в левой панели, пакетное отображение длинной истории, streaming transcript, tool cards, approvals, user-choice карточки, вложения
+- GUI: безрамочные окна, проекты и чаты в левой панели, пакетное отображение длинной истории, streaming transcript, tool cards, approvals, user-choice карточки, вложения, переключение языка интерфейса English/Russian
 - Настройка порога контекста Session size в GUI; проверка автосуммаризации также после выполнения инструментов
 - Fuzzy replay suppression: повторный префейс модели после tool-вызова подавляется даже при минимальных расхождениях текста (опечатки, пунктуация)
 - Live CLI output streaming: вывод shell-команд отображается в карточке инструмента в реальном времени, а не только после завершения
@@ -195,4 +195,4 @@ venv\Scripts\python.exe -m pytest
 | [Профили моделей](./docs/MODEL_PROFILES.md) | Управление профилями, автозагрузка моделей, ротация API-ключей |
 | [MCP](./docs/MCP.md) | Конфигурация MCP-серверов, policy, пример |
 | [Структура проекта](./docs/PROJECT_STRUCTURE.md) | Полная карта модулей |
-| [Provider Registry](./docs/provider_registry_guide.md) | Добавление OpenAI-compatible агрегаторов |
+| [Provider Registry](./docs/PROVIDER_REGISTRY_GUIDE.md) | Добавление OpenAI-compatible агрегаторов |

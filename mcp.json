@@ -4,6 +4,9 @@
     "url": "https://mcp.context7.com/mcp",
     "transport": "http",
     "enabled": true,
+    "headers": {
+      "Authorization": "Bearer %CONTEXT7_API_KEY%"
+    },
     "policy": {
       "read_only": true
     }
@@ -12,10 +15,10 @@
     "command": "./search_mcp/search-rust.exe",
     "args": [],
     "env": {
-      "SERPER_API_KEY": "you-api-key"
+      "SERPER_API_KEY": "%SERPER_API_KEY%"
     },
     "transport": "stdio",
-    "enabled": false,
+    "enabled": true,
     "policy": {
       "read_only": true
     }

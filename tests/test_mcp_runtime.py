@@ -163,6 +163,35 @@ class MCPRuntimeTests(unittest.IsolatedAsyncioTestCase):
                 str(self.config_dir / "bin" / "server.exe"),
             )
 
+    async def test_mcp_config_expands_dotenv_values_with_process_env_precedence(self):
+        env_file = self.config_dir / ".env"
+        env_file.write_text(
+            "MCP_TEST_TOKEN=from-dotenv\nMCP_PROCESS_OVERRIDE=from-dotenv\nMCP_DOLLAR_TOKEN=from-dotenv-dollar\n",
+            encoding="utf-8",
+        )
+        registry = self.make_registry({
+            "remote": {
+                "transport": "http",
+                "url": "https://example.invalid/mcp",
+                "headers": {
+                    "Authorization": "Bearer %MCP_TEST_TOKEN%",
+                    "X-Process": "${MCP_PROCESS_OVERRIDE}",
+                    "X-Dollar": "$MCP_DOLLAR_TOKEN",
+                    "X-Unknown": "$MCP_NOT_SET",
+                },
+            },
+        })
+        client = SimpleNamespace(get_tools=mock.AsyncMock(return_value=[]), aclose=mock.AsyncMock())
+        with mock.patch.dict(os.environ, {"MCP_PROCESS_OVERRIDE": "from-process"}), mock.patch(
+            "langchain_mcp_adapters.client.MultiServerMCPClient", return_value=client
+        ) as constructor:
+            await registry._load_mcp_tools()
+        loaded_cfg = constructor.call_args.args[0]["remote"]
+        self.assertEqual(loaded_cfg["headers"]["Authorization"], "Bearer from-dotenv")
+        self.assertEqual(loaded_cfg["headers"]["X-Process"], "from-process")
+        self.assertEqual(loaded_cfg["headers"]["X-Dollar"], "from-dotenv-dollar")
+        self.assertEqual(loaded_cfg["headers"]["X-Unknown"], "$MCP_NOT_SET")
+
     async def test_remote_transports_keep_stateless_adapter_and_config(self):
         for transport in ("http", "sse", "streamable_http"):
             with self.subTest(transport=transport):

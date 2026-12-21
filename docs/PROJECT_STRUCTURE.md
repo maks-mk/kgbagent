@@ -27,7 +27,7 @@
 - `SECURITY.md` - Approvals, workspace boundary, `request_user_input`.
 - `MODEL_PROFILES.md` - управление профилями моделей, автозагрузка, ротация API-ключей.
 - `MCP.md` - конфигурация MCP-серверов, policy, пример.
-- `provider_registry_guide.md` - подробная инструкция по `provider_registry.json`.
+- `PROVIDER_REGISTRY_GUIDE.md` - подробная инструкция по `provider_registry.json`.
 - `mcp_servers_installation_guide.md` - установка и подключение внешних MCP-серверов в Windows.
 - `UI_TOOL_DISPLAY_NAMES.md` - названия и статусы встроенных и MCP-инструментов в UI.
 

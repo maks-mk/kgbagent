@@ -61,6 +61,7 @@ from core.model_profiles import (
 )
 from core.text_utils import build_tool_ui_labels
 from ui.theme import SAVED_BUTTON_TEXT, SAVE_BUTTON_TEXT, TEXT_ERROR, TEXT_MUTED, TEXT_PRIMARY
+from ui.localization import apply_language, current_language, translate_text
 from .skills_settings import SkillsSettingsPage
 from .foundation import (
     CollapsibleSection,
@@ -2312,13 +2313,19 @@ class ApprovalDialog(QDialog):
         title_row.addStretch(1)
         hero_layout.addLayout(title_row)
 
-        noun = "action" if len(tools) == 1 else "actions"
-        summary_label = QLabel(f"The agent is paused. Review {len(tools)} protected {noun}.")
+        language = current_language()
+        summary_template = translate_text("The agent is paused. Review {count} protected {noun}.", language)
+        summary_label = QLabel(
+            summary_template.format(
+                count=len(tools), noun="action" if len(tools) == 1 else "actions"
+            )
+        )
         summary_label.setObjectName("ApprovalCardSummary")
         summary_label.setWordWrap(True)
         hero_layout.addWidget(summary_label)
 
-        impacts_label = QLabel(f"Will affect: {', '.join(impacts)}")
+        impacts_text = translate_text("Will affect: {items}", language).format(items=", ".join(impacts))
+        impacts_label = QLabel(impacts_text)
         impacts_label.setObjectName("ApprovalCardImpacts")
         impacts_label.setWordWrap(True)
         impacts_label.setVisible(bool(impacts))
@@ -2382,6 +2389,7 @@ class ApprovalDialog(QDialog):
         approve_button.clicked.connect(self._approve)
         always_button.clicked.connect(self._always)
         deny_button.clicked.connect(self._deny)
+        apply_language(self, language)
 
     def _approve(self) -> None:
         self.choice = (True, False)

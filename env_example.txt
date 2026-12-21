@@ -239,3 +239,6 @@ RETRY_DELAY=2
 MCP_CONFIG_PATH=mcp.json
 # Таймаут подключения к каждому серверу и загрузки его списка инструментов, в секундах.
 MCP_STARTUP_TIMEOUT_SECONDS=30
+# MCP API-ключи: используйте в mcp.json ссылки вида %CONTEXT7_API_KEY%.
+# CONTEXT7_API_KEY=
+# SERPER_API_KEY=

@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 )
 
 from ui.theme import ACCENT
+from ui.localization import current_language, translate_text
 from .foundation import _fa_icon
 
 # Retries used while the rebuilt tool cards settle their scroll range.
@@ -410,13 +411,14 @@ class ToolsPanelWidget(QWidget):
     def _ensure_pending_label(self, top_row: QHBoxLayout) -> QLabel:
         label = self._pending_label_in_row(top_row)
         if label is None:
-            label = QLabel("Applying…")
+            label = QLabel(translate_text("Applying…", current_language()))
             label.setObjectName("MCPServerLoadingLabel")
             # Index 1 keeps the label right after the title, ahead of the stretch that
             # right-aligns the availability switch.
             top_row.insertWidget(1, label)
-        label.setText("Applying…")
-        label.setToolTip("Waiting for the tool runtime to finish reinitializing.")
+        language = current_language()
+        label.setText(translate_text("Applying…", language))
+        label.setToolTip(translate_text("Waiting for the tool runtime to finish reinitializing.", language))
         return label
 
     def set_tools_pending_labels(self) -> None:
@@ -458,7 +460,7 @@ class ToolsPanelWidget(QWidget):
                 parent = label.parentWidget()
                 title = parent.findChild(QToolButton, "ToolCardTitle") if parent is not None else None
                 if title is not None and title.text() == name:
-                    label.setText("Failed to apply")
+                    label.setText(translate_text("Failed to apply", current_language()))
                     label.setToolTip(message)
         if server_name is None:
             self.clear_server_pending()

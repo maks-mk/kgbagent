@@ -70,7 +70,7 @@ TTL — стандартные 5 минут. Разовые вызовы сум�
 
 ### Добавление OpenAI-compatible агрегаторов
 
-Подробная инструкция по `provider_registry.json`, полям схемы, matching rules и добавлению новых агрегаторов находится в [`provider_registry_guide.md`](./provider_registry_guide.md).
+Подробная инструкция по `provider_registry.json`, полям схемы, matching rules и добавлению новых агрегаторов находится в [`PROVIDER_REGISTRY_GUIDE.md`](./PROVIDER_REGISTRY_GUIDE.md).
 
 ---
 

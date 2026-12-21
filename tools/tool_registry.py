@@ -4,10 +4,12 @@ import inspect
 import json
 import logging
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Sequence, Tuple, Union
 
+from dotenv import dotenv_values
 from langchain_core.tools import BaseTool
 
 from core.config import AgentConfig
@@ -783,7 +785,9 @@ class ToolRegistry:
         try:
             raw_cfg = self._read_mcp_config()
             self.mcp_config = raw_cfg
-            runtime_cfg = self._expand_env_vars(raw_cfg)
+            dotenv_path = self.config.mcp_config_path.parent / ".env"
+            dotenv_vars = dotenv_values(dotenv_path) if dotenv_path.is_file() else {}
+            runtime_cfg = self._expand_env_vars(raw_cfg, dotenv_vars)
             enabled_servers = []
             for name, cfg in raw_cfg.items():
                 if name == _BUILTIN_TOOLS_CONFIG_KEY:
@@ -927,13 +931,25 @@ class ToolRegistry:
             return {}
         return raw_cfg
 
-    def _expand_env_vars(self, data: Union[Dict[str, Any], List[Any], str]) -> Any:
+    def _expand_env_vars(
+        self,
+        data: Union[Dict[str, Any], List[Any], str],
+        dotenv_vars: Dict[str, str | None] | None = None,
+    ) -> Any:
         if isinstance(data, dict):
-            return {k: self._expand_env_vars(v) for k, v in data.items()}
+            return {k: self._expand_env_vars(v, dotenv_vars) for k, v in data.items()}
         if isinstance(data, list):
-            return [self._expand_env_vars(item) for item in data]
+            return [self._expand_env_vars(item, dotenv_vars) for item in data]
         if isinstance(data, str):
-            return os.path.expandvars(data)
+            env_vars = dict(dotenv_vars or {})
+            env_vars.update(os.environ)
+            normalized_env = {key.casefold(): value for key, value in env_vars.items() if value is not None}
+
+            def replace_var(match: re.Match[str]) -> str:
+                name = next(group for group in match.groups() if group is not None)
+                return normalized_env.get(name.casefold(), match.group(0))
+
+            return re.sub(r"%([^%]+)%|\$\{([^}]+)\}|\$([A-Za-z_][A-Za-z0-9_]*)", replace_var, data)
         return data
 
     async def cleanup(self):
