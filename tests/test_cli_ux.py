@@ -5356,6 +5356,33 @@ class GuiUxTests(unittest.TestCase):
             ["None", "Low", "Medium", "High", "X-High", "Max"],
         )
 
+    def test_gemini4_helium_reasoning_selector_offers_and_saves_xhigh(self):
+        payload = self._snapshot_payload()
+        profile = payload["model_profiles"]["profiles"][0]
+        profile.update(
+            {
+                "provider": "gemini",
+                "model": "gemini-4-helium",
+                "base_url": "",
+                "reasoning": {"enabled": True, "effort": "xhigh"},
+            }
+        )
+        self.window._handle_initialized(payload)
+
+        actions = self.window.reasoning_chip_menu.actions()
+        self.assertEqual(
+            [action.text() for action in actions],
+            ["Minimal", "Low", "Medium", "High", "X-High"],
+        )
+        self.assertEqual(self.window.reasoning_chip.text(), "X-High")
+        xhigh_action = next(action for action in actions if action.text() == "X-High")
+        self.assertTrue(xhigh_action.isChecked())
+        xhigh_action.trigger()
+        self.assertEqual(
+            self.controller.save_profiles_calls[-1]["profiles"][0]["reasoning"],
+            {"enabled": True, "effort": "xhigh"},
+        )
+
     def test_nvidia_gpt_oss_reasoning_selector_saves_effort_level(self):
         payload = self._snapshot_payload()
         profile = payload["model_profiles"]["profiles"][0]

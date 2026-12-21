@@ -8,8 +8,10 @@
 #
 
 # ===========================
-# 1) Провайдеры LLM (Обязательно)
+# 1) Провайдеры LLM (необязательно для запуска)
 # ===========================
+# Приложение запускается и без этих параметров. API key, provider и model
+# можно добавить и включить позже в GUI: Settings → Models → New Profile.
 
 # Выбор провайдера: gemini, openai или anthropic
 PROVIDER=gemini
@@ -26,38 +28,34 @@ GEMINI_THINKING_BUDGET=4096
 # ANTHROPIC_API_KEY=sk-ant-REPLACE_WITH_YOUR_KEY
 # ANTHROPIC_MODEL=claude-sonnet-4-5-20250929
 # ANTHROPIC_BASE_URL=https://api.anthropic.com
-# NOTE: Do NOT include /v1 — the Anthropic SDK appends /v1/messages automatically.
+# Не добавляйте /v1: Anthropic SDK сам добавляет /v1/messages.
 # ANTHROPIC_MAX_TOKENS=8192
-# Claude 4.6+ uses adaptive thinking; effort is low, medium, high, max
-# (supported Claude 4.7+/5 models additionally offer xhigh). Use adaptive to omit explicit effort.
+# Claude 4.6+ поддерживает адаптивное мышление; уровни effort: low, medium, high, max.
+# Для Claude 4.7+/5 на поддерживаемых моделях доступен также xhigh; adaptive не задаёт уровень явно.
 # ANTHROPIC_REASONING=high
-# Fixed-budget thinking for Claude 4.5; Opus 4.5 combines it with low, medium, or high effort.
+# Фиксированный бюджет thinking для Claude 4.5; Opus 4.5 сочетает его с effort low, medium или high.
 # ANTHROPIC_THINKING_BUDGET=4096
-# Prompt caching for agent calls (5m TTL): auto = direct Claude API only;
-# on = also opt in for a compatible Claude proxy; off = disable.
-# Summarization calls stay uncached. Cache writes can cost extra if never reused.
+# Кэширование промптов для запросов агента (срок хранения — 5 минут): auto — только прямой API Claude;
+# on — также включить для совместимого прокси Claude; off — отключить.
+# Запросы суммаризации не кэшируются. Запись в кэш может стоить дороже, если он не используется повторно.
 # ANTHROPIC_PROMPT_CACHING=auto
 
 # --- OpenAI / Compatible (OpenRouter, LocalLLM, etc.) ---
 # OPENAI_API_KEY=sk-REPLACE_WITH_YOUR_KEY
 # OPENAI_MODEL=gpt-4o
 # OPENAI_BASE_URL=https://api.openai.com/v1
-# Профиль HTTP-заголовков OpenCode для запросов к провайдеру.
-# Имя/путь файла можно переопределить (относительно корня проекта или .exe, либо абсолютный путь).
+# Файл HTTP-заголовков для запросов к провайдеру; путь задаётся относительно проекта или каталога .exe либо абсолютным.
 HEADERS_FILE=headers_opencode.json
-# API mode: chat (/v1/chat/completions) or responses (/v1/responses).
-# "chat" is the default and works with all OpenAI-compatible providers.
-# "responses" enables the OpenAI Responses API (gpt-5, o-series reasoning, etc.).
-# When unset, LangChain auto-detects based on model and payload.
+# Режим API: chat (/v1/chat/completions) или responses (/v1/responses).
+# chat — стандартный режим для OpenAI-совместимых провайдеров; responses включает API Responses от OpenAI.
 LLM_API_MODE=chat
-# OpenAI-compatible reasoning effort: none, minimal, low, medium, high, xhigh.
-# Для кастомных base_url отправляется через extra_body.reasoning без OpenAI summary.
+# Уровень reasoning для OpenAI-совместимых моделей: none, minimal, low, medium, high или xhigh.
+# Для пользовательского base_url передаётся через extra_body.reasoning без OpenAI summary.
 MODEL_REASONING_EFFORT=medium
-# Для OpenRouter:
-# замените OPENAI_BASE_URL выше на https://openrouter.ai/api/v1
-# замените OPENAI_MODEL выше на deepseek/deepseek-r1
-# Registry для provider-specific reasoning kwargs OpenAI-compatible агрегаторов.
-# Обычно менять не нужно.
+# Для OpenRouter замените OPENAI_BASE_URL выше на https://openrouter.ai/api/v1,
+# а OPENAI_MODEL — на нужную модель, например deepseek/deepseek-r1.
+# Реестр дополнительных параметров reasoning для OpenAI-совместимых агрегаторов.
+# Обычно менять путь к нему не нужно.
 # PROVIDER_REGISTRY_PATH=provider_registry.json
 
 # ID активного профиля модели (для ротации API ключей).
@@ -67,73 +65,78 @@ MODEL_REASONING_EFFORT=medium
 # ACTIVE_MODEL_PROFILE_ID=my_profile_id
 
 # ===========================
-# 2) Основные настройки агента
+# 2) Поведение агента и системный промпт
 # ===========================
-# Sampling (temperature) не настраивается: агент всегда использует
-# значение по умолчанию от провайдера/модели.
+# Температура не задаётся здесь: используется значение по умолчанию модели.
+# Максимальное число циклов агента за один запуск.
 MAX_LOOPS=50
-# Optional: перезаписать настройки per-tool loop guard.
-# Если оставить пустыми, значения вычисляются от MAX_LOOPS:
-# mutating = max(6, min(24, MAX_LOOPS))
-# readonly = max(12, min(40, MAX_LOOPS * 2))
-# window = max(10, min(60, MAX_LOOPS))
+# Дополнительные ограничения циклов по типу инструмента (необязательно).
+# Если строки ниже не раскомментированы, ограничения рассчитываются от MAX_LOOPS:
+# изменяющие данные — max(6, min(24, MAX_LOOPS)); только чтение — max(12, min(40, MAX_LOOPS * 2));
+# размер окна — max(10, min(60, MAX_LOOPS)).
 # TOOL_LOOP_LIMIT_MUTATING=5
 # TOOL_LOOP_LIMIT_READONLY=12
 # TOOL_LOOP_WINDOW=50
-# Путь к файлу с ролью и предпочтениями относительно корня проекта, например prompt_dev.txt
+# Файл с ролью и предпочтениями агента; относительный путь — от корня проекта.
 PROMPT_PATH=prompt.txt
-# Backing store for durable graph checkpoints: sqlite | memory
+
+# --- Сохранение состояния, профили и файлы ---
+# Где хранить контрольные точки графа: sqlite или только в памяти.
 CHECKPOINT_BACKEND=sqlite
-# Local durable checkpoint DB used by default for CLI mode
+# Файл базы SQLite для контрольных точек.
 CHECKPOINT_SQLITE_PATH=.agent_state/checkpoints.sqlite
-# Active session snapshot for automatic resume.
-# Sidebar index (.agent_state/session_index.json) хранится автоматически рядом.
+# Файл текущей сессии; используется для автоматического продолжения.
+# Индекс сессий для боковой панели создаётся рядом автоматически.
 SESSION_STATE_PATH=.agent_state/session.json
-# Путь к файлу конфигурации профилей моделей (для ротации API ключей).
+# Файл настроек профилей моделей, в том числе для ротации API-ключей.
 MODEL_PROFILE_CONFIG_PATH=.agent_state/config.json
-# JSONL run logs directory
+# Каталог журналов запусков в формате JSONL.
 RUN_LOG_DIR=logs/runs
-# Проверки инвариантов состояния графа (лог INVARIANT VIOLATION) и режим "debug" в панели Config.
-# Уровень логирования НЕ меняет — для подробных логов используйте LOG_LEVEL=DEBUG.
+
+# --- Диагностика и журналы ---
+# Включает проверки инвариантов состояния и режим отладки в панели Config.
+# Не повышает подробность журналов: для этого задайте LOG_LEVEL=DEBUG.
 DEBUG=false
-# Настройки логирования
-# LOG_LEVEL: уровень детализации логов (DEBUG — максимально подробно, INFO — стандарт, WARNING/ERROR — только проблемы)
+# Уровень журналирования: DEBUG — подробно, INFO — обычно, WARNING/ERROR — только важное.
 # LOG_LEVEL=INFO
-# LOG_FILE: путь к файлу лога (по умолчанию logs/agent.log)
+# Необязательный путь к файлу журнала (по умолчанию logs/agent.log).
 # LOG_FILE=logs/agent.log
-# Подробный отдельный лог reasoning/thinking stream в logs/reasoning_debug.log.
-# Включайте только для диагностики провайдеров/агрегаторов.
+# Отдельный подробный журнал потока reasoning/thinking; включайте для диагностики.
 # DEBUG_REASONING_STREAM=false
-# Строгий режим (LLM меньше фантазирует, но менее креативна)
+
+# --- Дополнительное поведение модели ---
+# Строгий режим: меньше догадок, но и меньше творческой свободы.
 # STRICT_MODE=false
-# Legacy-флаг отображения reasoning. Runtime выставляет false автоматически.
+# Устаревший флаг отображения reasoning; runtime автоматически отключает его.
 SHOW_MODEL_THOUGHTS=false
 
 # ===========================
-# 3) Подсистемы и Инструменты
+# 3) Инструменты и доступы
 # ===========================
-# Разрешить модели использовать инструменты (Function Calling)
+# Разрешить модели вызывать инструменты (function calling).
 MODEL_SUPPORTS_TOOLS=true
 
-# Поиск в интернете (требует TAVILY_API_KEY)
+# --- Интернет-поиск ---
+# Для поиска нужны включённый инструмент, ключ Tavily и установленный пакет.
 ENABLE_SEARCH_TOOLS=true
 TAVILY_API_KEY=tvly-REPLACE_WITH_YOUR_KEY
 
-# Работа с файловой системой (чтение, запись, редактирование)
+# --- Локальные файлы ---
+# Разрешить инструменты чтения, записи и редактирования файлов.
 ENABLE_FILESYSTEM_TOOLS=true
 
-# Agent Skills: регистрировать инструмент read_skills и добавлять блок
-# <available_skills> в системный промпт (по умолчанию true).
+# --- Skills ---
+# Регистрировать read_skills и добавлять список доступных скиллов в промпт.
 ENABLE_SKILLS_TOOL=true
-# Директория со скиллами (папки с SKILL.md). Относительный путь резолвится
-# от каталога установки агента (рядом с .exe в Windows-сборке).
+# Каталог с папками скиллов (в каждой находится SKILL.md).
+# Относительный путь считается от каталога установки приложения.
 SKILLS_DIR=skills
 
-# Shell / Терминал (выполнение команд cmd/bash).
-# ВНИМАНИЕ: Дает модели доступ к выполнению любых команд. Используйте с осторожностью.
+# --- Командная строка ---
+# Разрешает выполнение команд; включайте только если доверяете используемой модели.
 ENABLE_SHELL_TOOL=false
-# Верхняя граница таймаута cli_exec в миллисекундах: значение timeout в вызове,
-# превышающее границу, обрезается (по умолчанию 600000 — как в Bash tool ZCode).
+# Верхняя граница timeout для cli_exec в миллисекундах; большие значения обрезаются.
+# Значение по умолчанию — 600000.
 # CLI_EXEC_MAX_TIMEOUT_MS=600000
 # Каталог для сохранения ПОЛНОГО вывода больших shell-команд. По умолчанию
 # .agent_state/cli_exec внутри рабочей директории; путь вне рабочей директории
@@ -142,37 +145,33 @@ ENABLE_SHELL_TOOL=false
 # Предел символов в одном сохранённом файле вывода cli_exec (по умолчанию 5000000).
 # Старые файлы автоматически удаляются, остаются 20 последних.
 # CLI_EXEC_MAX_PERSISTED_CHARS=5000000
-# Stream/runtime caps (защита от роста памяти в длинных стримах)
+# Максимальные размеры потоковых данных и буферов (ограничивают расход памяти).
 # STREAM_TEXT_MAX_CHARS=120000
 # STREAM_EVENTS_MAX=400
 # STREAM_TOOL_BUFFER_MAX=128
-# Self-correction retries after tool/protocol failures.
-# 0 disables automatic self-correction, positive values set the retry ceiling.
+# Повторные попытки самокоррекции после ошибки инструмента или протокола.
+# 0 отключает самокоррекцию; положительное число задаёт предел повторов.
 # SELF_CORRECTION_RETRY_LIMIT=8
-# Diagnostic fallback for broken providers that emit textual markers like
-# call:read_file{...}<tool_call|> instead of structured tool_calls.
-# Keep disabled unless you are debugging a specific model/provider.
+# Резервная обработка для провайдеров, которые выдают текстовые маркеры вызова
+# вместо структурированных tool_calls. Оставляйте выключенной, кроме диагностики.
 # ENABLE_TEXT_TOOL_CALL_RECOVERY=false
-# Require interactive approval before mutating/destructive tools execute
+# Требовать подтверждение перед выполнением изменяющих или потенциально опасных действий.
 ENABLE_APPROVALS=true
 
 # ===========================
-# 4) Лимиты и Безопасность
+# 4) Ограничения вывода и ресурсов
 # ===========================
-# Максимум одновременно выполняемых tool calls в одном batch (целое >= 1).
-# 1 отключает параллельность; внутренние подзапросы инструментов не учитываются.
+# --- Параллельность и размер вывода ---
+# Максимум одновременных вызовов инструментов в одном пакете; 1 отключает параллельность.
+# Внутренние подзапросы инструментов в этот лимит не входят.
 MAX_PARALLEL_TOOL_CALLS=4
-
-# Общий лимит вывода инструментов в символах. Для локального read_file действует MAX_READ_CHARS.
+# Общий предел вывода инструментов в символах.
 MAX_TOOL_OUTPUT=15000
-
-# Бюджет одного read_file в символах, общий для всех запрошенных диапазонов.
-# 0 включает авторасчёт с учётом MAX_TOOL_OUTPUT и SESSION_SIZE.
-# Укажите значение MAX_TOOL_OUTPUT здесь, чтобы сохранить прежний лимит чтения.
+# Отдельный бюджет read_file в символах; 0 включает авторасчёт.
+# Авторасчёт учитывает MAX_TOOL_OUTPUT и SESSION_SIZE.
 MAX_READ_CHARS=0
-
-# Лимит вывода, собираемого до сжатия или финального сокращения.
-# Эффективное значение не может быть меньше MAX_TOOL_OUTPUT.
+# Сколько символов собрать до сжатия или окончательного сокращения.
+# Фактический предел не может быть меньше MAX_TOOL_OUTPUT.
 MAX_RAW_TOOL_OUTPUT=100000
 
 # Семантически сжимать слишком большой вывод shell, web-, listing- и MCP-инструментов
@@ -186,23 +185,19 @@ MAX_RAW_TOOL_OUTPUT=100000
 # При отключении или недоступности Headroom применяется структурное сокращение.
 ENABLE_HEADROOM_COMPRESSION=true
 
-# Максимальный размер контента одного поискового подзапроса (символов).
-# Обычно больше, чем MAX_TOOL_OUTPUT, чтобы захватывать длинные статьи.
+# --- Лимиты отдельных инструментов ---
+# Максимальный объём текста для одного поискового подзапроса, в символах.
 MAX_SEARCH_CHARS=20000
-
-# Максимальный размер файла для чтения/записи.
-# Число без суффикса трактуется как байты.
-# Для удобства лучше указывать явные единицы: 4MB, 300MiB, 1GiB.
+# Максимальный размер файла для чтения и записи.
+# Число без суффикса задаётся в байтах; можно использовать, например, 300MiB.
 MAX_FILE_SIZE=300MiB
-
-# Максимальное количество строк при чтении файла (защита от чтения логов на 1млн строк).
+# Максимум строк, возвращаемых при чтении файла.
 MAX_READ_LINES=2000
-
-# Максимальное количество фоновых процессов cli_exec(background=true).
+# Максимум одновременно работающих фоновых команд cli_exec.
 MAX_BACKGROUND_PROCESSES=5
 
 # ===========================
-# 5) Память и Сеть
+# 5) Контекст диалога и повторы запросов
 # ===========================
 # Порог для estimate_tokens(messages), после которого агент начинает рассматривать
 # суммаризацию истории.
@@ -222,23 +217,25 @@ SUMMARY_RESERVED_TOKENS=256
 # Для рабочих чатов обычно хватает 4-6.
 SUMMARY_KEEP_LAST=4
 
-# Retry-настройки LLM и сетевых запросов.
+# --- Повторы запросов ---
+# Число попыток LLM-запроса при ошибках.
 MAX_RETRIES=3
-# Количество повторов запросов LLM при временных ошибках провайдера (0 отключает).
+# Дополнительные повторы при временных ошибках провайдера; 0 отключает их.
 LLM_TRANSIENT_MAX_RETRIES=3
+# Базовая задержка между повторами, в секундах.
 RETRY_DELAY=2
 
 # ===========================
-# 6) GUI
+# 6) Интерфейс
 # ===========================
-# Сколько сообщений (turns) GUI подгружает за один раз при прокрутке длинной
-# истории чата. По умолчанию 10; допустимый диапазон 1-200.
+# Сколько ходов истории GUI подгружает за один раз при прокрутке.
+# Значение по умолчанию — 10; допустимый диапазон — 1–200.
 # HISTORY_BATCH_SIZE=10
 
 # ===========================
-# 7) MCP (Model Context Protocol)
+# 7) MCP — внешние серверы инструментов
 # ===========================
-# Путь к конфигурации MCP серверов
+# Путь к файлу со списком и настройками MCP-серверов.
 MCP_CONFIG_PATH=mcp.json
-# Таймаут подключения и чтения списка инструментов MCP для каждого сервера (секунды)
+# Таймаут подключения к каждому серверу и загрузки его списка инструментов, в секундах.
 MCP_STARTUP_TIMEOUT_SECONDS=30

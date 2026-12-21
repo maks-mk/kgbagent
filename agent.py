@@ -198,9 +198,9 @@ def build_compiled_agent(
         if hasattr(tool_registry, "available_tools")
         else tool_registry.tools
     )
-    tool_calling_enabled = bool(all_tools) and config.model_supports_tools
+    tool_calling_enabled = llm is not None and bool(all_tools) and config.model_supports_tools
     llm_with_tools = llm
-    if tool_calling_enabled:
+    if tool_calling_enabled and llm is not None:
         llm_with_tools, tool_calling_enabled, bind_error = prepare_llm_with_tools(llm, all_tools)
         if tool_calling_enabled:
             logger.info("🛠️ Tools bound to LLM successfully.")

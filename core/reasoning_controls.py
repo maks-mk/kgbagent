@@ -48,7 +48,7 @@ def _gemini_model_supports_thinking_budget(model_name: str) -> bool:
 
 def _gemini_model_supports_thinking_level(model_name: str) -> bool:
     normalized = _normalized_gemini_model_name(model_name)
-    return normalized.startswith("gemini-3") or normalized.startswith("gemma-4")
+    return normalized.startswith(("gemini-3", "gemini-4", "gemini-helium")) or normalized.startswith("gemma-4")
 
 
 def reasoning_options_for_profile(
@@ -91,6 +91,12 @@ def reasoning_options_for_profile(
             normalized_model = _normalized_gemini_model_name(model)
             if normalized_model.startswith("gemma-4"):
                 values = ("minimal", "high")
+            elif normalized_model.startswith(("gemini-4-helium", "gemini-helium")):
+                values = ("minimal", "low", "medium", "high", "xhigh")
+            elif normalized_model.startswith(("gemini-4-neon", "gemini-4-hydrogen")):
+                values = ("low", "medium", "high", "xhigh")
+            elif normalized_model.startswith("gemini-4"):
+                values = ("low", "medium", "high")
             elif normalized_model.startswith(("gemini-3.1-pro", "gemini-3-pro")):
                 values = ("low", "medium", "high") if "3.1" in normalized_model else ("low", "high")
             elif normalized_model.startswith("gemini-3.1-flash-lite-image"):
@@ -167,7 +173,13 @@ def profile_reasoning_overrides(profile: Mapping[str, Any] | None) -> dict[str, 
         overrides["enable_model_reasoning"] = True
         model = _clean_text(data.get("model"))
         if _gemini_model_supports_thinking_level(model):
-            overrides["model_reasoning_effort"] = "minimal"
+            normalized_model = _normalized_gemini_model_name(model)
+            if normalized_model.startswith(("gemini-4-helium", "gemini-helium")):
+                overrides["model_reasoning_effort"] = "minimal"
+            elif normalized_model.startswith("gemini-4"):
+                overrides["model_reasoning_effort"] = "low"
+            else:
+                overrides["model_reasoning_effort"] = "minimal"
         elif _gemini_model_supports_thinking_budget(model):
             overrides["gemini_thinking_budget"] = 0
         return overrides

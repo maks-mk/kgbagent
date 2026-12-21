@@ -525,8 +525,39 @@ class AgentConfig(BaseSettings):
             )
         return self._cache_safety
 
+    @property
+    def has_model_credentials(self) -> bool:
+        """Whether the selected provider has enough credentials to create an LLM."""
+        if self.provider == "gemini":
+            return bool(self.gemini_api_key and self.gemini_api_key.get_secret_value().strip())
+        if self.provider == "openai":
+            return bool(self.openai_api_key and self.openai_api_key.get_secret_value().strip()) or bool(
+                str(self.openai_base_url or "").strip()
+            )
+        if self.provider == "anthropic":
+            return bool(self.anthropic_api_key and self.anthropic_api_key.get_secret_value().strip()) or bool(
+                str(self.anthropic_base_url or "").strip()
+            )
+        return False
+
     @model_validator(mode="after")
     def validate_provider_keys(self) -> "AgentConfig":
+        # The desktop app can start before a model profile has been added. In
+        # that state there is no active model to validate; saving a profile
+        # rebuilds this config with active_model_profile_id set and enforces the
+        # provider's credential requirements below.
+        if not self.has_model_credentials and not self.active_model_profile_id:
+            if self.provider == "anthropic":
+                reasoning = str(self.anthropic_reasoning or "").strip().lower()
+                allowed = {"", "adaptive", "off", "none", "low", "medium", "high", "xhigh", "max"}
+                if reasoning not in allowed:
+                    raise ValueError(
+                        f"ANTHROPIC_REASONING='{self.anthropic_reasoning}' is invalid. "
+                        "Allowed: adaptive, off, none, low, medium, high, xhigh, max, or empty."
+                    )
+                self.anthropic_reasoning = reasoning
+            return self
+
         if self.provider == "anthropic":
             reasoning = str(self.anthropic_reasoning or "").strip().lower()
             allowed = {"", "adaptive", "off", "none", "low", "medium", "high", "xhigh", "max"}

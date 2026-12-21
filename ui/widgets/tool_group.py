@@ -11,6 +11,7 @@ from core.text_utils import read_file_request_paths
 from .attachments import ImageAttachmentStripWidget
 from .foundation import ElidingHeaderButton, TRANSCRIPT_CONTENT_MARGIN, _fa_icon
 from .tools import ToolCardWidget
+from ui.localization import current_language, translate_text
 from ui.theme import TEXT_ERROR, TEXT_SUCCESS, TEXT_MUTED
 
 
@@ -207,7 +208,8 @@ class ToolGroupWidget(QFrame):
                 for tool in self._tools
             )
             noun = self._pluralize(counted, singular, plural)
-            return f"{title} {counted} {noun}"
+            language = current_language()
+            return f"{translate_text(title, language)} {counted} {translate_text(noun, language)}"
         action_titles = {
             "search": "Searching",
             "network": "Searching",
@@ -232,15 +234,17 @@ class ToolGroupWidget(QFrame):
         }
         title = (completed_titles if completed else action_titles).get(role)
         if title:
-            return title
+            return translate_text(title, current_language())
         noun = self._pluralize(total, "tool", "tools")
-        return f"Completed {total} {noun}" if completed else f"Running {total} {noun}"
+        language = current_language()
+        status = "Completed" if completed else "Running"
+        return f"{translate_text(status, language)} {total} {translate_text(noun, language)}"
 
     def _error_header_text(self, errors: int) -> str:
         total = len(self._tools)
         role = self._group_role()
         if total == 1:
-            return {
+            title = {
                 "write": "Writing failed",
                 "edit": "Editing failed",
                 "read": "Reading failed",
@@ -256,7 +260,12 @@ class ToolGroupWidget(QFrame):
                 "input": "Requesting input failed",
                 "skills": "Reading skills failed",
             }.get(role, "Tool failed")
-        return f"Completed {total} tools with {errors} errors"
+            return translate_text(title, current_language())
+        language = current_language()
+        return (
+            f"{translate_text('Completed', language)} {total} {translate_text('tools', language)} "
+            f"{translate_text('with', language)} {errors} {translate_text('errors', language)}"
+        )
 
     def _set_header_state(self, *, state: str) -> None:
         if self.header_btn.property("state") == state:

@@ -66,13 +66,14 @@ https://github.com/user-attachments/assets/4a2264a2-1aa7-436b-9e2e-584dece2c2c1
 
 ## Быстрый старт
 
-Требования: **Python 3.10+**, API-ключ Gemini, OpenAI или Anthropic. Web search/fetch — опционально: для них нужны пакет `tavily-python` из `requirements.txt` и `TAVILY_API_KEY` в `.env`.
+Требования: **Python 3.10+**. API-ключ, провайдер и модель не обязательны для запуска: приложение открывается и без настроенной модели. Их можно добавить и включить позже в GUI: **Settings → Models → New Profile**. Web search/fetch — опционально: для них нужны пакет `tavily-python` из `requirements.txt` и `TAVILY_API_KEY` в `.env`.
 
 ```powershell
 python -m venv venv
 venv\Scripts\pip.exe install -r requirements.txt
 Copy-Item env_example.txt .env
-# Открой .env и укажи API-ключ выбранного LLM-провайдера
+# Необязательно: укажи API-ключ выбранного LLM-провайдера в .env
+# или добавь модель позже в GUI: Settings → Models → New Profile
 # Для Tavily-поиска также укажи TAVILY_API_KEY
 venv\Scripts\python.exe main.py
 ```

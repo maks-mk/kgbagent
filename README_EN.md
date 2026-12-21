@@ -67,13 +67,14 @@ The Agent Skills system allows extending the agent's capabilities without modify
 
 ## Quick Start
 
-Requirements: **Python 3.10+**, plus a Gemini, OpenAI, or Anthropic API key. Web search/fetch is optional and requires the `tavily-python` package from `requirements.txt` plus `TAVILY_API_KEY` in `.env`.
+Requirements: **Python 3.10+**. The API key, provider, and model are not required to launch the app: the GUI opens even without a configured model. You can add and enable them later in **Settings → Models → New Profile**. Web search/fetch is optional and requires the `tavily-python` package from `requirements.txt` plus `TAVILY_API_KEY` in `.env`.
 
 ```powershell
 python -m venv venv
 venv\Scripts\pip.exe install -r requirements.txt
 Copy-Item env_example.txt .env
-# Open .env and add the selected LLM provider key
+# Optional: add the selected LLM provider key to .env
+# or add a model later in the GUI: Settings → Models → New Profile
 # Add TAVILY_API_KEY as well when Tavily search/fetch is needed
 venv\Scripts\python.exe main.py
 ```

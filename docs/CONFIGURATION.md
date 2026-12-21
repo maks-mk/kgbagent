@@ -1,6 +1,8 @@
 # Конфигурация
 
-Настройки загружаются через `core/config.py`. Скопируй `env_example.txt` в `.env` и заполни нужные поля. Приоритет источников: явные аргументы `AgentConfig` → переменные окружения процесса → `.agent_state/config.json` рядом с приложением → `.env` → file secrets → значения по умолчанию. Активный профиль модели дополнительно задаёт provider/model/API-настройки runtime.
+Настройки загружаются через `core/config.py`. Если хочешь задать параметры через файл, скопируй `env_example.txt` в `.env` и заполни нужные поля. Приоритет источников: явные аргументы `AgentConfig` → переменные окружения процесса → `.agent_state/config.json` рядом с приложением → `.env` → file secrets → значения по умолчанию. Активный профиль модели дополнительно задаёт provider/model/API-настройки runtime.
+
+Параметры провайдера, модели и API-ключей из раздела ниже не обязательны для запуска: без настроенной модели GUI открывается. Профиль можно добавить и включить позже в **Settings → Models → New Profile**; в этом случае `.env` нужен только как шаблон или для bootstrap начального профиля.
 
 GUI сохраняет общий порог Session size в `.agent_state/config.json` (ключ `session_size`, считывается без учёта регистра). Он имеет приоритет над `SESSION_SIZE` из `.env`, но не над переменной окружения процесса. Слайдер задаёт 10 000–256 000 токенов с шагом 2 000; значение `0` для отключения суммаризации доступно через конфигурацию, а не слайдер. Файл GUI-overrides читается по фиксированному пути; `MODEL_PROFILE_CONFIG_PATH` задаёт путь хранилища профилей, а не переносит этот источник настроек.
 
@@ -11,12 +13,12 @@ GUI сохраняет общий порог Session size в `.agent_state/confi
 | Переменная | По умолчанию | Описание |
 |---|---|---|
 | `PROVIDER` | `gemini` | `gemini`, `openai` или `anthropic` |
-| `GEMINI_API_KEY` | — | Обязателен для Gemini |
+| `GEMINI_API_KEY` | — | Нужен для запросов Gemini; не требуется для запуска или при настройке профиля в GUI |
 | `GEMINI_MODEL` | `gemini-1.5-flash` | Имя модели Gemini |
-| `OPENAI_API_KEY` | — | Обязателен для OpenAI (если нет `OPENAI_BASE_URL`) |
+| `OPENAI_API_KEY` | — | Нужен для запросов OpenAI без `OPENAI_BASE_URL`; не требуется для запуска или при настройке профиля в GUI |
 | `OPENAI_MODEL` | `gpt-4o` | Имя модели OpenAI |
 | `OPENAI_BASE_URL` | — | Для OpenAI-compatible бэкендов (Ollama и др.) |
-| `ANTHROPIC_API_KEY` | — | API-ключ Anthropic |
+| `ANTHROPIC_API_KEY` | — | API-ключ Anthropic для запросов; не требуется для запуска или при настройке профиля в GUI |
 | `ANTHROPIC_MODEL` | `claude-sonnet-4-5-20250929` | Имя модели Anthropic |
 | `ANTHROPIC_BASE_URL` | — | Необязательный URL Anthropic-compatible API (без `/v1` — SDK добавляет его сам) |
 | `ANTHROPIC_MAX_TOKENS` | `8192` | Максимум выходных токенов Anthropic |
@@ -24,8 +26,8 @@ GUI сохраняет общий порог Session size в `.agent_state/confi
 | `ANTHROPIC_REASONING` | — | Управление Anthropic reasoning: `off`/`none`, `adaptive` или effort. Для Opus 4.5 доступны `low`, `medium`, `high`; для Claude 4.6+ и 5 набор зависит от модели, включая `max`, а `xhigh` — только для поддерживаемых моделей 4.7+/5. Для effort runtime передаёт adaptive `thinking` и `output_config.effort`. |
 | `LLM_API_MODE` | `chat` | Режим API для OpenAI-провайдера: `chat` (по умолчанию) или `responses`. `responses` явно задаёт `use_responses_api=True` и `store=False` (см. [Responses-режим и stateless replay](#responses-режим-и-stateless-replay)); в режиме `chat` адаптер не передаёт этот флаг, поэтому SDK может выбрать endpoint по модели и payload |
 | `ENABLE_MODEL_REASONING` | `true` | Включает provider-side reasoning/thinking для поддерживаемых моделей |
-| `MODEL_REASONING_EFFORT` | `medium` | Усилие reasoning для OpenAI/OpenAI-compatible моделей (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`) |
-| `GEMINI_THINKING_BUDGET` | `4096` | Thinking budget для `gemini-2.5*` / `gemini-3*`; старые Gemini-модели получают запрос без этого параметра |
+| `MODEL_REASONING_EFFORT` | `medium` | Усилие reasoning для OpenAI/OpenAI-compatible моделей; для Gemini 3/4 задаёт `thinking_level` (`minimal`, `low`, `medium`, `high`, `xhigh` — если поддерживается моделью) |
+| `GEMINI_THINKING_BUDGET` | `4096` | Thinking budget для `gemini-2.5*`; Gemini 3/4 используют `MODEL_REASONING_EFFORT` и `thinking_level`, старые Gemini-модели получают запрос без reasoning-параметра |
 | `PROVIDER_REGISTRY_PATH` | `provider_registry.json` | Реестр OpenAI-compatible агрегаторов и их reasoning-параметров |
 | `ACTIVE_MODEL_PROFILE_ID` | — | ID активного профиля модели (для ротации ключей) |
 | `SHOW_MODEL_THOUGHTS` | `false` | Legacy-флаг отображения reasoning (runtime выставляет false) |

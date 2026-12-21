@@ -787,6 +787,10 @@ class ModelSettingsDialog(QDialog):
         self._set_model_state(ModelLoadState.IDLE)
         self._update_api_key_rotation_summary(api_keys=[])
         self._refresh_profile_list()
+        from ui.localization import apply_language, current_language
+
+        apply_language(self, current_language())
+        self.language_combo.setCurrentIndex(0 if current_language() == "en" else 1)
         if self.profile_list.count() > 0:
             self.profile_list.setCurrentRow(self._preferred_row_for_open())
         else:
@@ -891,6 +895,21 @@ class ModelSettingsDialog(QDialog):
         mode_layout.addWidget(self.llm_api_mode_checkbox)
         layout.addWidget(mode_card)
 
+        language_card = QFrame()
+        language_card.setObjectName("ModelSettingsFormCard")
+        language_layout = QFormLayout(language_card)
+        language_layout.setContentsMargins(14, 12, 14, 12)
+        language_layout.setHorizontalSpacing(12)
+        language_label = QLabel("Interface language")
+        language_label.setObjectName("ModelSettingsSectionTitle")
+        self.language_combo = QComboBox()
+        self.language_combo.setObjectName("UiLanguageComboBox")
+        self.language_combo.setAccessibleName("Interface language")
+        self.language_combo.addItems(["EN", "RU"])
+        language_layout.addRow(language_label, self.language_combo)
+        layout.addWidget(language_card)
+        self.language_combo.currentIndexChanged.connect(self._on_language_changed)
+
         layout.addStretch(1)
 
         self._session_size = self._initial_session_size()
@@ -898,6 +917,17 @@ class ModelSettingsDialog(QDialog):
 
         self._llm_api_mode = self._initial_llm_api_mode()
         self.llm_api_mode_checkbox.setChecked(self._llm_api_mode == "responses")
+
+    def _on_language_changed(self, index: int) -> None:
+        from ui.localization import apply_language, set_language
+
+        language = "ru" if index == 1 else "en"
+        set_language(language)
+        app = QApplication.instance()
+        roots = app.topLevelWidgets() if app is not None else [self]
+        for root in roots:
+            apply_language(root, language)
+        self.language_combo.setCurrentIndex(1 if language == "ru" else 0)
 
     def _initial_session_size(self) -> int:
         """Resolve SESSION_SIZE: config.json first, then .env, then the model default."""

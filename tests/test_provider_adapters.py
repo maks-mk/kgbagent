@@ -122,6 +122,10 @@ class GeminiModelDetectionTests(unittest.TestCase):
         self.assertTrue(gemini_model_supports_thinking_level("gemini-3-pro"))
         self.assertFalse(gemini_model_supports_thinking_level("gemini-2.5-flash"))
 
+    def test_thinking_level_for_gemini4_helium(self):
+        self.assertTrue(gemini_model_supports_thinking_level("gemini-4-helium"))
+        self.assertTrue(gemini_model_supports_thinking_level("models/gemini-4-helium"))
+
     def test_normalized_gemini_model_name_strips_prefix(self):
         self.assertEqual(normalized_gemini_model_name("models/gemini-2.5-flash"), "gemini-2.5-flash")
         self.assertEqual(normalized_gemini_model_name("Gemini-2.5-Flash"), "gemini-2.5-flash")
@@ -146,6 +150,15 @@ class ReasoningEffortNormalizationTests(unittest.TestCase):
         self.assertEqual(normalized_gemini_thinking_level("minimal"), "minimal")
         self.assertEqual(normalized_gemini_thinking_level("xhigh"), "high")
         self.assertEqual(normalized_gemini_thinking_level("medium"), "medium")
+
+    def test_gemini_thinking_level_mapping_is_model_specific(self):
+        for model in ("gemini-4-helium", "models/gemini-4-helium", "gemini-helium"):
+            with self.subTest(model=model):
+                self.assertEqual(normalized_gemini_thinking_level("xhigh", model), "xhigh")
+                self.assertEqual(normalized_gemini_thinking_level("max", model), "xhigh")
+                self.assertEqual(normalized_gemini_thinking_level("minimal", model), "minimal")
+        self.assertEqual(normalized_gemini_thinking_level("xhigh", "gemini-4-carbon"), "high")
+        self.assertEqual(normalized_gemini_thinking_level("minimal", "gemini-4-carbon"), "low")
 
 
 class OpenAIReasoningDeltaTests(unittest.TestCase):

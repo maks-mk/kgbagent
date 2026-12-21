@@ -255,6 +255,29 @@ class ModelProfilesTests(unittest.TestCase):
             ["off", "low", "medium", "high", "max", "xhigh"],
         )
 
+    def test_gemini4_helium_reasoning_options_include_minimal_and_xhigh(self):
+        expected = ["minimal", "low", "medium", "high", "xhigh"]
+        for model in ("gemini-4-helium", "models/gemini-4-helium", "gemini-helium"):
+            with self.subTest(model=model):
+                profile = {"provider": "gemini", "model": model}
+                options = reasoning_options_for_profile(profile)
+                self.assertEqual([option["value"] for option in options], expected)
+                self.assertEqual(
+                    options[-1],
+                    {"value": "xhigh", "label": "X-High", "config": {"enabled": True, "effort": "xhigh"}},
+                )
+                self.assertEqual(
+                    profile_reasoning_overrides({**profile, "reasoning": {"enabled": True, "effort": "xhigh"}}),
+                    {"enable_model_reasoning": True, "model_reasoning_effort": "xhigh"},
+                )
+                self.assertEqual(
+                    profile_reasoning_overrides({**profile, "reasoning": {"enabled": False}}),
+                    {"enable_model_reasoning": True, "model_reasoning_effort": "minimal"},
+                )
+
+        carbon_options = reasoning_options_for_profile({"provider": "gemini", "model": "gemini-4-carbon"})
+        self.assertEqual([option["value"] for option in carbon_options], ["low", "medium", "high"])
+
     def test_nvidia_gpt_oss_reasoning_options_use_documented_effort_levels(self):
         options = reasoning_options_for_profile(
             {

@@ -16,8 +16,8 @@ public LangChain API:
   functions ``_chat_with_retry`` / ``_achat_with_retry`` to filter them out.
 
 * **Thinking configuration** — Gemini 2.5 models use ``thinking_budget`` while
-  Gemini 3 models use ``thinking_level``.  The factory selects the right one
-  based on the model name and pydantic-field availability.
+  Gemini 3 and 4 models use ``thinking_level``.  The factory selects the right
+  parameter based on the model name and pydantic-field availability.
 """
 
 from __future__ import annotations
@@ -36,6 +36,7 @@ from core.providers.base import (
     chat_model_accepts_kwarg,
     gemini_model_supports_thinking_budget,
     gemini_model_supports_thinking_level,
+    normalized_gemini_model_name,
     normalized_gemini_thinking_level,
 )
 from core.reasoning_debug import debug_event, log_unknown_fields, preview_value
@@ -52,6 +53,10 @@ _GOOGLE_RETRY_CONTROL_KWARGS = frozenset(
     }
 )
 _GEMINI_FUNCTION_CALL_THOUGHT_SIGNATURES_KEY = "__gemini_function_call_thought_signatures__"
+_GEMINI_HELIUM_PROFILE = {
+    "reasoning_effort_levels": ["minimal", "low", "medium", "high", "xhigh"],
+    "reasoning_effort_default": "high",
+}
 
 
 # ---------------------------------------------------------------------------
@@ -380,6 +385,11 @@ def create_gemini_chat_model(config: AgentConfig, *, api_key_override: str | Non
         # across application retries, key rotation, and stream repair.
         "max_retries": 0,
     }
+    if normalized_gemini_model_name(config.gemini_model).startswith(("gemini-4-helium", "gemini-helium")):
+        # langchain-google-genai 4.6.0 has no built-in Helium profile yet. The
+        # explicit profile prevents its xhigh safety fallback from changing the
+        # level before the request reaches the Google SDK.
+        gemini_kwargs["profile"] = dict(_GEMINI_HELIUM_PROFILE)
     gemini_thinking_enabled = False
     gemini_reasoning_mode = "disabled"
     if bool(getattr(config, "enable_model_reasoning", True)):
@@ -395,7 +405,8 @@ def create_gemini_chat_model(config: AgentConfig, *, api_key_override: str | Non
             "thinking_level",
         ):
             gemini_kwargs["thinking_level"] = normalized_gemini_thinking_level(
-                getattr(config, "model_reasoning_effort", "medium")
+                getattr(config, "model_reasoning_effort", "medium"),
+                config.gemini_model,
             )
             gemini_thinking_enabled = True
             gemini_reasoning_mode = "thinking_level"

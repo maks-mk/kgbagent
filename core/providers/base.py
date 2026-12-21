@@ -35,7 +35,7 @@ def gemini_model_supports_thinking_budget(model_name: str | None) -> bool:
 def gemini_model_supports_thinking_level(model_name: str | None) -> bool:
     """Whether a Gemini model accepts the ``thinking_level`` parameter."""
     normalized = normalized_gemini_model_name(model_name)
-    return normalized.startswith("gemini-3") or normalized.startswith("gemma-4")
+    return normalized.startswith(("gemini-3", "gemini-4", "gemini-helium")) or normalized.startswith("gemma-4")
 
 
 def chat_model_accepts_kwarg(model_cls: type, name: str) -> bool:
@@ -60,11 +60,21 @@ def normalized_reasoning_effort(value: str | None) -> str:
     return "medium"
 
 
-def normalized_gemini_thinking_level(value: str | None) -> str:
-    """Map a reasoning-effort label to Gemini's ``thinking_level`` vocabulary."""
+def normalized_gemini_thinking_level(value: str | None, model_name: str | None = None) -> str:
+    """Map a reasoning-effort label to the model's Gemini ``thinking_level`` vocabulary."""
     normalized = normalized_reasoning_effort(value)
+    model = normalized_gemini_model_name(model_name)
     if normalized in {"none", "minimal"}:
+        # Gemini 4 models except Helium do not expose a minimal level. Keep the
+        # historical model-less mapping for saved profiles and older callers.
+        if model.startswith("gemini-4") and not model.startswith(
+            ("gemini-4-neon", "gemini-4-hydrogen", "gemini-4-helium", "gemini-helium")
+        ):
+            return "low"
         return "minimal"
-    if normalized == "xhigh":
+    if normalized in {"xhigh", "max"}:
+        # Only Neon, Hydrogen, and Helium currently accept Gemini's xhigh level.
+        if model.startswith(("gemini-4-neon", "gemini-4-hydrogen", "gemini-4-helium", "gemini-helium")):
+            return "xhigh"
         return "high"
     return normalized

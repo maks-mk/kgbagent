@@ -904,6 +904,32 @@ class RuntimeRefactorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(captured["thinking_level"], "high")
         self.assertIs(captured["include_thoughts"], True)
 
+    def test_create_llm_for_gemini4_helium_preserves_xhigh_with_explicit_profile(self):
+        captured = {}
+
+        class FakeChatGoogleGenerativeAI:
+            model_fields = {"thinking_level": object(), "include_thoughts": object(), "profile": object()}
+
+            def __init__(self, **kwargs):
+                captured.update(kwargs)
+
+        with mock.patch.dict(sys.modules, {"langchain_google_genai": mock.Mock(ChatGoogleGenerativeAI=FakeChatGoogleGenerativeAI)}):
+            create_llm(
+                self._make_config(
+                    PROVIDER="gemini",
+                    GEMINI_API_KEY="gm-test",
+                    GEMINI_MODEL="models/gemini-4-helium",
+                    MODEL_REASONING_EFFORT="xhigh",
+                )
+            )
+
+        self.assertEqual(captured["thinking_level"], "xhigh")
+        self.assertEqual(
+            captured["profile"]["reasoning_effort_levels"],
+            ["minimal", "low", "medium", "high", "xhigh"],
+        )
+        self.assertIs(captured["include_thoughts"], True)
+
 
     def test_create_llm_for_gemini3_does_not_send_legacy_thinking_budget(self):
         captured = {}

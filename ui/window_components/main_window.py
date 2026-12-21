@@ -189,6 +189,9 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(central)
         install_dialog_chrome(QApplication.instance())
         self.setStyleSheet(build_stylesheet())
+        from ui.localization import apply_language, current_language
+
+        apply_language(self, current_language())
         self.inspector_container.hide()
         self.inspector_collapsed = True
         self._set_input_enabled(False)
@@ -699,6 +702,16 @@ class MainWindow(QMainWindow):
         profiles = [item for item in payload.get("profiles", []) or [] if isinstance(item, dict)]
         enabled_profiles = [item for item in profiles if bool(item.get("enabled", True))]
         active_id = str(payload.get("active_profile") or "").strip()
+        has_active_model = any(
+            str(item.get("id") or "").strip() == active_id for item in enabled_profiles
+        )
+        settings_tooltip = (
+            "Open Settings"
+            if has_active_model
+            else "Add and enable a model in Settings → Models to use the agent."
+        )
+        self.settings_action.setToolTip(settings_tooltip)
+        self.settings_button.setToolTip(settings_tooltip)
 
         self._clear_model_selector_menu()
 

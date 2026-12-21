@@ -12,6 +12,7 @@ from shiboken6 import isValid
 from core.diff_utils import count_diff_lines, iter_fenced_diffs
 from core.text_utils import build_tool_ui_labels, format_tool_display
 from core.tool_results import parse_tool_execution_result
+from ui.localization import current_language, translate_text
 from ui.theme import ACCENT, ERROR_RED, FILENAME_BLUE, SUCCESS_GREEN, TEXT_MUTED
 from .foundation import (
     CodeBlockWidget,
@@ -696,7 +697,7 @@ class ToolCardWidget(QFrame):
 
         tool_name = str(normalized.get("name", "") or "")
         tool_role = self._tool_role(tool_name)
-        display = self._localized_title(tool_name, normalized).strip()
+        display = translate_text(self._localized_title(tool_name, normalized).strip(), current_language())
         subtitle = str(normalized.get("subtitle", "") or "").strip()
         raw_display = str(normalized.get("raw_display", "") or "").strip()
         phase_variant = self._phase_variant(normalized)

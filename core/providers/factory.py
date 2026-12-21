@@ -42,8 +42,10 @@ def create_llm(config: AgentConfig, *, api_key_override: str | None = None) -> B
     raise ValueError(f"Unknown provider: {config.provider}")
 
 
-def create_runtime_llm(config: AgentConfig) -> BaseChatModel | RotatingChatModel:
-    """Create the runtime LLM, optionally wrapped in API-key rotation."""
+def create_runtime_llm(config: AgentConfig) -> BaseChatModel | RotatingChatModel | None:
+    """Create the runtime LLM when provider credentials are configured."""
+    if not config.has_model_credentials:
+        return None
     profile_id = str(config.active_model_profile_id or "").strip()
     if not profile_id:
         return create_llm(config)
