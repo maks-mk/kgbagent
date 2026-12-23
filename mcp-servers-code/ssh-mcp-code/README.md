@@ -113,20 +113,16 @@ seconds for `ssh_exec` and 120 seconds for remote scripts.
 
 ## Security notes
 
-`extra_ssh_args` and `target` are validated to reject SSH options and flags that would run
-commands or load libraries on the local machine, or redirect the transport:
-
-- `target` (host/destination) must not start with a hyphen (`-`) to prevent option injection.
-- `-o` options: `ProxyCommand`, `LocalCommand`, `PermitLocalCommand`,
-  `LocalForward`, `RemoteForward`, `DynamicForward`, `KnownHostsCommand`,
-  `PKCS11Provider`, `SecurityKeyProvider`.
-- Short flags: `-L`, `-R`, `-D`, `-W` (use the `ssh_forward` tool instead) and
-  `-F` (loading an arbitrary ssh config file). Both separated (`-L spec`) and
-  attached (`-Lspec`) forms are rejected.
-
-Use the dedicated `port`, `identity_file`, `known_hosts_file`, and
-`strict_host_key_checking` parameters instead of smuggling them through
-`extra_ssh_args`.
+- `extra_ssh_args` and `extra_rsync_args` accept only a small allowlist. Put
+  anything else into `~/.ssh/config`.
+- `strict_host_key_checking` cannot be disabled.
+- Non-interactive connections use `BatchMode=yes`; keys with a passphrase must
+  be loaded into `ssh-agent`.
+- When `SSH_MCP_LOCAL_ROOT` is set, `ssh_scp` and `ssh_sync` cannot read or
+  write local files outside it.
+- `ssh_create` and `ssh_edit` write through a temporary file. `ssh_edit` refuses
+  non-UTF-8 files and files owned by another user (unless running as root).
+  Hard links, and on some systems extended attributes, are not preserved.
 
 ## Protocol versions
 

@@ -630,6 +630,47 @@ class LlmApiModeTests(unittest.TestCase):
         self.assertEqual(model.reasoning.get("effort"), "medium")
         self.assertEqual(model.reasoning.get("summary"), "auto")
 
+    def test_local_registry_entry_applies_reasoning_only_for_matching_model(self):
+        import json
+        import tempfile
+        from pathlib import Path
+
+        registry_payload = {
+            "schema_version": 2,
+            "data_version": 1,
+            "providers": [
+                {
+                    "id": "local_test_server",
+                    "hosts": ["127.0.0.1"],
+                    "rules": [
+                        {
+                            "models": {"prefix": ["local-reasoner"]},
+                            "param": "reasoning_effort",
+                            "values": {"medium": "medium", "high": "high"},
+                        }
+                    ],
+                }
+            ],
+        }
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            registry_path = Path(tmp_dir) / "provider_registry.json"
+            registry_path.write_text(json.dumps(registry_payload), encoding="utf-8")
+
+            cfg = self._make_config("chat")
+            cfg.provider_registry_path = registry_path
+            cfg.openai_base_url = "http://127.0.0.1:4312/v1"
+            cfg.openai_model = "local-reasoner-7b"
+            model = create_openai_chat_model(cfg)
+            self.addCleanup(model.root_client.close)
+            self.addCleanup(lambda: asyncio.run(model.root_async_client.close()))
+            self.assertEqual(model.reasoning_effort, "medium")
+
+            cfg.openai_model = "plain-chat"
+            model_without_rule = create_openai_chat_model(cfg)
+            self.addCleanup(model_without_rule.root_client.close)
+            self.addCleanup(lambda: asyncio.run(model_without_rule.root_async_client.close()))
+            self.assertIsNone(model_without_rule.reasoning_effort)
+
     def test_chat_mode_use_responses_api_returns_false_with_reasoning(self):
         """Even with reasoning enabled, chat mode must not route to Responses API."""
         cfg = self._make_config("chat")

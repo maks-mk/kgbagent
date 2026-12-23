@@ -158,8 +158,10 @@ class RefactorServicesTests(unittest.TestCase):
         self.assertIn("paths=windows.", joined)
         self.assertIn("Workspace:", joined)
         self.assertNotIn("Working directory:", joined)
-        self.assertIn("Local time:", joined)
-        self.assertIn("date=", joined)
+        self.assertRegex(joined, r"Current date: \d{4}-\d{2}-\d{2}\.")
+        self.assertNotIn("Local time:", joined)
+        self.assertNotIn("UTC+", joined)
+        self.assertNotIn("UTC-", joined)
 
     def test_optional_role_profile_and_language_rule_reach_agent_context(self):
         custom = "You are an editor at {{cwd}}. Default to Italian."

@@ -51,6 +51,46 @@ class ProviderRegistryTests(unittest.TestCase):
 
         self.assertEqual(registry.match("api.openai.com/v1?foo=bar")["id"], "openai")
 
+    def test_local_hosts_with_ports_and_ipv6_apply_reasoning(self):
+        registry = ProviderRegistry(
+            _registry(
+                {
+                    "id": "local_reasoning",
+                    "hosts": ["localhos", "localhost", "127.0.0.1", "::1"],
+                    "rules": [
+                        {
+                            "models": {"prefix": ["local-reasoner"]},
+                            "param": "reasoning.effort",
+                            "values": {"medium": "medium", "high": "high"},
+                        }
+                    ],
+                }
+            )
+        )
+        cases = (
+            "http://localhos:1234/v1",
+            "http://localhost:1234/v1",
+            "https://localhost/v1",
+            "http://127.0.0.1:4312/v1",
+            "http://[::1]:4312/v1",
+            "[::1]:4312",
+        )
+
+        for base_url in cases:
+            with self.subTest(base_url=base_url):
+                config = registry.match(base_url, "local-reasoner-7b")
+                self.assertIsNotNone(config)
+                payload = {"model": "local-reasoner-7b"}
+                build_reasoning_kwargs(payload, config, "high")
+                self.assertEqual(payload["reasoning"], {"effort": "high"})
+
+        # A host match alone is insufficient: an unsupported model must not get
+        # local provider-specific reasoning fields.
+        self.assertIsNone(registry.match("http://127.0.0.1:4312/v1", "plain-chat"))
+        payload = {"model": "plain-chat"}
+        build_reasoning_kwargs(payload, None, "high")
+        self.assertEqual(payload, {"model": "plain-chat"})
+
     def test_suffix_match_requires_label_boundary(self):
         registry = ProviderRegistry(_registry(_provider()))
 

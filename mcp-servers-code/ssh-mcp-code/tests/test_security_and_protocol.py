@@ -370,18 +370,13 @@ class ScpArgvTests(unittest.TestCase):
         self.assertEqual(self.argv[-1], str(self.root))
         self.assertEqual(result["resolved_local_paths"], [str(self.root)])
 
-    def test_misconfigured_local_root_does_not_fail_absolute_paths(self):
+    def test_misconfigured_local_root_fails_closed(self):
         os.environ[LOCAL_ROOT_ENV] = str(self.root / "does-not-exist")
-        result = self._run_scp(
-            {
-                "target": "host",
-                "direction": "download",
-                "sources": ["/tmp/x"],
-                "destination": str(self.root / "payload.txt"),
-            }
-        )
-        self.assertTrue(result["ok"])
-        self.assertIn("invalid", result["local_root"])
+        with self.assertRaises(ValidationError):
+            self._run_scp(
+                {"target": "host", "direction": "download", "sources": ["/x"],
+                 "destination": str(self.root / "out")}
+            )
 
 
 class PackagingTests(unittest.TestCase):

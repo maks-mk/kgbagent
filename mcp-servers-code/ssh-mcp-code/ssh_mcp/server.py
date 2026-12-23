@@ -90,13 +90,13 @@ _EXTRA_SSH_ARGS_SCHEMA: dict[str, Any] = {
     "type": "array",
     "items": {"type": "string"},
     "description": (
-        "Additional ssh(1) flags passed verbatim, e.g. [\"-J\", \"jumphost\"]. "
+        "A small allowlist of extra ssh(1) flags, e.g. [\"-J\", \"jumphost\"] or [\"-o\", \"ConnectTimeout=10\"]. "
         "Prefer the dedicated port, identity_file, and strict_host_key_checking parameters."
     ),
 }
 
 _STRICT_HOST_KEY_CHECKING_SCHEMA: dict[str, Any] = {
-    "description": "Boolean or one of yes, no, ask, accept-new, off.",
+    "description": "true or one of: yes, ask, accept-new.",
     "oneOf": [{"type": "boolean"}, {"type": "string"}],
 }
 
@@ -139,6 +139,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "description": "Remote shell executable used to wrap the command when shell/cwd/env behavior is needed.",
                 },
                 "timeout": {"type": "number", "description": "Local timeout in seconds."},
+                "max_output_chars": {"type": "integer", "minimum": 1, "description": "Per-stream output limit (default 65536)."},
                 "tty": {
                     "type": "boolean",
                     "description": (
@@ -213,7 +214,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "extra_rsync_args": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "Additional rsync flags passed verbatim.",
+                    "description": "A small allowlist of extra rsync flags, e.g. --checksum, --partial, --bwlimit=1000.",
                 },
                 "port": {"type": "integer", "minimum": 1, "maximum": 65535},
                 "identity_file": {"type": "string"},

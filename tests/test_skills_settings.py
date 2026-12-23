@@ -7,11 +7,13 @@ from uuid import uuid4
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication
+from PySide6.QtGui import QPalette
+from PySide6.QtWidgets import QApplication, QLabel
 
 from core.config import AgentConfig
 from core.model_profiles import ModelProfileStore
 from tools import skills
+from ui.theme import ACCENT_BLUE, MODEL_DIALOG_MUTED, build_stylesheet
 from ui.widgets.dialogs import ModelSettingsDialog
 
 
@@ -47,6 +49,31 @@ class SkillsSettingsTests(unittest.TestCase):
             dialog = ModelSettingsDialog(payload)
         self.addCleanup(dialog.close)
         return dialog
+
+    def test_skill_title_has_distinct_color_before_and_after_refresh(self):
+        self.write_skill("first")
+        dialog = self.dialog(self.payload)
+        dialog.setStyleSheet(build_stylesheet())
+        page = dialog.skills_page
+
+        for refreshed in (False, True):
+            with self.subTest(refreshed=refreshed):
+                if refreshed:
+                    page.refresh_button.click()
+                content = page.scroll.widget()
+                title = content.findChild(QLabel, "SkillsSettingsSkillTitle")
+                description = content.findChild(QLabel, "ModelSettingsMeta")
+                self.assertIsNotNone(title)
+                self.assertIsNotNone(description)
+                self.assertEqual(title.text(), "first")
+                self.assertEqual(description.text(), "Instructions for first")
+                title.ensurePolished()
+                description.ensurePolished()
+                title_color = title.palette().color(QPalette.WindowText).name()
+                description_color = description.palette().color(QPalette.WindowText).name()
+                self.assertEqual(title_color, ACCENT_BLUE.lower())
+                self.assertEqual(description_color, MODEL_DIALOG_MUTED.lower())
+                self.assertNotEqual(title_color, description_color)
 
     def test_refresh_and_save_skills_without_restart(self):
         self.write_skill("first")

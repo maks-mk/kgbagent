@@ -138,7 +138,11 @@ Registry матчится по hostname из `OPENAI_BASE_URL`.
 | `https://openrouter.ai/api/v1` | `openrouter.ai` | `openrouter.ai` |
 | `https://api.openrouter.ai/v1` | `api.openrouter.ai` | `openrouter.ai`, если `match_type: suffix` |
 | `api.openai.com/v1?foo=bar` | `api.openai.com` | `api.openai.com` |
-| `http://localhost:3002/v1` | `localhost` | не добавлять в registry |
+| `http://localhost:3002/v1` | `localhost` | `localhost` при явном добавлении в registry |
+| `http://127.0.0.1:3002/v1` | `127.0.0.1` | `127.0.0.1` при явном добавлении в registry |
+| `http://[::1]:3002/v1` | `::1` | `::1` при явном добавлении в registry |
+
+Порт и path игнорируются: в `hosts` указывается только hostname. Для IPv6 квадратные скобки нужны в URL (`[::1]:3002`), но в registry записывается значение `::1` без скобок. `localhos` также допустим как буквальный hostname и не исправляется автоматически в `localhost`. Локальные записи не добавляются в поставляемый registry по умолчанию: добавляйте их только после проверки reasoning API конкретного сервера.
 
 `match_type`:
 
@@ -182,7 +186,7 @@ Registry матчится по hostname из `OPENAI_BASE_URL`.
 4. Заполни `values` (или `toggle.on`/`toggle.off`) только для задокументированных значений. Незаполненное — не отправляется.
 5. Если провайдер не документирует reasoning API — добавь provider-объект без `rules` с пояснением в `notes`.
 6. Выбери `match_type: suffix` только там, где у провайдера бывают поддомены (по умолчанию `exact`).
-7. Не добавляй локальные endpoints (`localhost`, `127.0.0.1`) в registry.
+7. Для локального сервера добавь его точный hostname в `hosts` (`localhost`, `localhos`, `127.0.0.1` или `::1` для IPv6); порт и path не добавляй. Используй только параметры reasoning, документированные этим сервером.
 8. Обнови/добавь тест на итоговые kwargs.
 
 Команды:
@@ -256,7 +260,7 @@ Official OpenAI API (`api.openai.com`, а также зеркала вроде `
 - Отправлять `reasoning_effort` провайдеру, который ждёт `reasoning.effort`.
 - Класть OpenRouter reasoning не в `extra_body`, когда используется OpenAI SDK совместимый клиент.
 - Добавлять `summary: auto` без подтверждения в документации провайдера.
-- Добавлять `localhost` в registry. Локальные OpenAI-compatible серверы слишком разные; лучше не слать им provider-specific поля по умолчанию.
+- Добавлять локальный host без проверки его API. Локальные OpenAI-compatible серверы слишком разные: reasoning-поля нужно добавлять только отдельной записью с подтверждённым параметром и модельным фильтром.
 - Делать `suffix` слишком широким, например `ai` или `com`.
 - Добавлять hardcoded model gate в Python-код. Provider-level поведение должно жить в `provider_registry.json`; для строгих API используй `models` внутри правила.
 

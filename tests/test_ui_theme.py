@@ -36,11 +36,12 @@ class UiThemeTests(unittest.TestCase):
                     self.assert_monochrome(color)
         self.assertGreater(visible_pixels, 0)
 
-    def test_stylesheet_colors_are_monochrome_except_diff_content(self):
+    def test_stylesheet_colors_are_monochrome_except_highlighted_content(self):
         content_colors = {
             "QLabel#DiffHeaderPath": "#6FC8FF",
             "QLabel#DiffStatAdded": "#63D882",
             "QLabel#DiffStatRemoved": "#FF7B72",
+            "QWidget#SkillsSettingsPage QLabel#SkillsSettingsSkillTitle": "#8AB4F8",
         }
         colored_rules = {}
         for selectors, body in re.findall(r"([^{}]+)\{([^{}]*)\}", build_stylesheet()):

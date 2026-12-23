@@ -1132,6 +1132,16 @@ def build_stylesheet() -> str:
         font-size: 10pt;
     }}
 
+    QWidget#SkillsSettingsPage QLabel#SkillsSettingsSkillTitle {{
+        color: {ACCENT_BLUE};
+        font-weight: 600;
+        font-size: 10pt;
+    }}
+
+    QWidget#SkillsSettingsPage QLabel#ModelSettingsMeta {{
+        color: {MODEL_DIALOG_MUTED};
+    }}
+
     QLabel#SidebarSectionTitle {{
         background: transparent;
         border: none;

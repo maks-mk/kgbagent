@@ -14,6 +14,7 @@ from .foundation import _fa_icon
 class SkillsSettingsPage(QWidget):
     def __init__(self, disabled_skills: set[str], parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self.setObjectName("SkillsSettingsPage")
         self.setAccessibleName("Skills settings")
         self.disabled_skills = set(disabled_skills)
         self.switches: dict[str, QCheckBox] = {}
@@ -86,7 +87,7 @@ class SkillsSettingsPage(QWidget):
             copy = QVBoxLayout()
             title = QLabel(name)
             title.setTextFormat(Qt.PlainText)
-            title.setObjectName("ModelSettingsSectionTitle")
+            title.setObjectName("SkillsSettingsSkillTitle")
             title.setWordWrap(True)
             copy.addWidget(title)
             description = QLabel(meta.description)

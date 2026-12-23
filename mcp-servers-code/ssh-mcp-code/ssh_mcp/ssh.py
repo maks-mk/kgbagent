@@ -37,8 +37,9 @@ DEFAULT_VIEW_MAX_BYTES = 20_480  # 20 KiB, matches the local file-viewing tool's
 # forever. Callers can override per call via the 'timeout' argument.
 DEFAULT_EXEC_TIMEOUT_SECONDS = 60.0
 DEFAULT_REMOTE_SCRIPT_TIMEOUT_SECONDS = 120.0
+DEFAULT_TRANSFER_TIMEOUT_SECONDS = 600.0
 _ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-_ALLOWED_STRICT_HOST_KEY_CHECKING = {"yes", "no", "ask", "accept-new", "off"}
+_ALLOWED_STRICT_HOST_KEY_CHECKING = {"yes", "ask", "accept-new"}
 _ALLOWED_OBSERVER_MODES = {"transcript", "tmux"}
 _ALLOWED_GREP_OUTPUT_MODES = {"content", "files_with_matches", "count"}
 _EXIT_SIGNAL_NAMES = {9: "killed", 13: "broken-pipe", 15: "terminated"}
@@ -52,6 +53,8 @@ _EXIT_IS_DIRECTORY = 23
 _EXIT_ALREADY_EXISTS = 24
 _EXIT_NO_PARENT_DIR = 25
 _EXIT_NOT_DIRECTORY = 26
+_EXIT_INCOMPLETE_UPLOAD = 27
+_EXIT_NOT_OWNER = 28
 
 
 class SshMcpError(Exception):
@@ -249,80 +252,56 @@ def _env_argument(arguments: Mapping[str, Any], name: str = "env") -> dict[str, 
     return normalized
 
 
-# SSH options that execute local commands or load local resources/libraries.
-# These are blocked in extra_ssh_args to prevent prompt-injection attacks from
-# running arbitrary code on the *local* machine (as opposed to remote
-# execution, which is the tool's intended purpose).  The blocklist targets
-# options whose values are executed by SSH via /bin/sh -c, that dlopen() a
-# local shared library, or that open local network ports.
-_BLOCKED_SSH_OPTIONS = {
-    "proxycommand",
-    "localcommand",
-    "permitlocalcommand",
-    "localforward",
-    "remoteforward",
-    "dynamicforward",
-    # KnownHostsCommand is executed via the shell to produce known_hosts data.
-    "knownhostscommand",
-    # PKCS11Provider and SecurityKeyProvider dlopen() a local shared
-    # library/middleware, i.e. arbitrary local code execution.
-    "pkcs11provider",
-    "securitykeyprovider",
+# Allowlists: anything not listed here is rejected.  A blocklist cannot keep up
+# with OpenSSH/scp/rsync syntax (attached and clustered flags, "-o Key value").
+_ALLOWED_SSH_OPTIONS = {
+    "addressfamily", "compression", "connectionattempts", "connecttimeout",
+    "identitiesonly", "loglevel", "preferredauthentications",
+    "serveralivecountmax", "serveraliveinterval", "tcpkeepalive",
 }
+# -O makes modern scp use the legacy protocol.
+_ALLOWED_SSH_FLAGS = {"-4", "-6", "-C", "-q", "-v", "-vv", "-vvv", "-O"}
+_SSH_OPTION_RE = re.compile(r"([A-Za-z]+)=[A-Za-z0-9._,@:+-]+")
+_JUMP_HOST_RE = re.compile(r"[A-Za-z0-9_\[][A-Za-z0-9._@:,\[\]-]*")
 
-# rsync flags that execute local commands or override the transport.
-_BLOCKED_RSYNC_FLAGS = {"--rsh", "-e", "--rsync-path"}
-
-# Short flags that set up port forwarding / stdio redirection (-L/-R/-D/-W) or
-# load an arbitrary local config file (-F, which can itself set ProxyCommand,
-# LocalCommand, etc. and thereby bypass the -o blocklist above).  Each flag
-# takes a value, so both the separated ("-L", "val") and attached ("-Lval")
-# forms must be rejected.
-_BLOCKED_SSH_SHORT_FLAGS = {"-L", "-R", "-D", "-W", "-F"}
+_ALLOWED_RSYNC_FLAGS = {
+    "-c", "-u", "-v", "--checksum", "--update", "--verbose", "--partial",
+    "--itemize-changes", "--stats", "--progress", "--human-readable",
+    "--no-perms", "--ignore-existing", "--size-only",
+}
+_RSYNC_VALUE_RE = re.compile(r"--(bwlimit|max-size|min-size|chmod)=[A-Za-z0-9,=+.-]+")
 
 
-def _check_blocked_ssh_options(args: list[str], name: str) -> None:
-    """Reject SSH flags/options that would execute local commands, load local
-    libraries, open local ports, or load an arbitrary local ssh config."""
-    for i, arg in enumerate(args):
-        # Extract the option name from "-o Key=val" or "-oKey=val" forms first;
-        # a leading "-o" never collides with the single-letter blocked flags.
-        raw_option: str | None = None
-        if arg == "-o" and i + 1 < len(args):
-            raw_option = args[i + 1]
-        elif arg.startswith("-o") and len(arg) > 2:
-            raw_option = arg[2:]
-        if raw_option is not None:
-            option_key = raw_option.split("=", 1)[0].strip()
-            if option_key.lower() in _BLOCKED_SSH_OPTIONS:
-                raise ValidationError(
-                    f"'{name}' contains blocked SSH option '{option_key}'. "
-                    "This option can execute local commands or load local libraries "
-                    "and is not permitted via extra_ssh_args."
-                )
+def _check_ssh_args(args: list[str], name: str) -> None:
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        index += 1
+        if arg in _ALLOWED_SSH_FLAGS:
             continue
-        # Reject blocked short flags in both separated ("-L", "val") and
-        # attached ("-Lval") forms so e.g. "-L8080:host:80" cannot slip past.
-        matched = next(
-            (flag for flag in _BLOCKED_SSH_SHORT_FLAGS if arg == flag or arg.startswith(flag)),
-            None,
+        flag, value = arg[:2], arg[2:]
+        if flag in {"-o", "-J", "-i"}:
+            if not value and index < len(args):
+                value = args[index]
+                index += 1
+            if flag == "-o":
+                match = _SSH_OPTION_RE.fullmatch(value)
+                if match and match.group(1).lower() in _ALLOWED_SSH_OPTIONS:
+                    continue
+            elif flag == "-J" and _JUMP_HOST_RE.fullmatch(value):
+                continue
+            elif flag == "-i" and value and not value.startswith("-"):
+                continue
+        raise ValidationError(
+            f"'{name}' contains a disallowed SSH argument '{arg}'. Allowed: "
+            f"{', '.join(sorted(_ALLOWED_SSH_FLAGS))}, -J host, -i file, and -o Key=value "
+            f"for: {', '.join(sorted(_ALLOWED_SSH_OPTIONS))}. Put anything else in ~/.ssh/config."
         )
-        if matched == "-F":
-            raise ValidationError(
-                f"'{name}' contains blocked SSH flag '-F'. Loading an arbitrary ssh config "
-                "file is not permitted; use the dedicated identity_file, known_hosts_file, "
-                "port, and strict_host_key_checking parameters."
-            )
-        if matched is not None:
-            raise ValidationError(
-                f"'{name}' contains blocked SSH flag '{matched}'. "
-                "Use the ssh_forward tool for port forwarding."
-            )
 
 
 def _extra_ssh_args_argument(arguments: Mapping[str, Any], name: str = "extra_ssh_args") -> list[str]:
     args = _string_list_argument(arguments, name, strip=False)
-    _check_blocked_ssh_options(args, name)
+    _check_ssh_args(args, name)
     return args
 
 
@@ -333,13 +312,8 @@ def _exclude_argument(arguments: Mapping[str, Any], name: str = "exclude") -> li
 def _extra_rsync_args_argument(arguments: Mapping[str, Any], name: str = "extra_rsync_args") -> list[str]:
     args = _string_list_argument(arguments, name, strip=False)
     for arg in args:
-        # Check both long form (--rsh) and short form (-e), and --rsh=...
-        flag = arg.split("=", 1)[0].lower()
-        if flag in _BLOCKED_RSYNC_FLAGS:
-            raise ValidationError(
-                f"'{name}' contains blocked rsync flag '{arg.split('=', 1)[0]}'. "
-                "This flag can execute local commands and is not permitted via extra_rsync_args."
-            )
+        if arg not in _ALLOWED_RSYNC_FLAGS and not _RSYNC_VALUE_RE.fullmatch(arg):
+            raise ValidationError(f"'{name}' contains a disallowed rsync argument '{arg}'.")
     return args
 
 
@@ -351,7 +325,8 @@ def _strict_host_key_checking_argument(
     if value is None:
         return None
     if isinstance(value, bool):
-        return "yes" if value else "no"
+        if value:
+                return "yes"
     if isinstance(value, str):
         normalized = value.strip().lower()
         if normalized in _ALLOWED_STRICT_HOST_KEY_CHECKING:
@@ -577,6 +552,24 @@ def _run_without_pty(argv: list[str], *, timeout: float | None) -> dict[str, Any
     }
 
 
+def _is_utf8(data: bytes) -> bool:
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
+def _clip_output(text: str, limit: int) -> tuple[str, bool]:
+    """Keep the head and tail of long output; errors are usually at the end."""
+    if len(text) <= limit:
+        return text, False
+    head = limit // 3
+    tail = limit - head
+    omitted = len(text) - limit
+    return f"{text[:head]}\n[... {omitted} characters omitted ...]\n{text[-tail:]}", True
+
+
 def _run_without_pty_binary_safe(
     argv: list[str], *, timeout: float | None, input_text: str | None = None
 ) -> dict[str, Any]:
@@ -613,6 +606,7 @@ def _run_without_pty_binary_safe(
     return {
         "exit_code": exit_code,
         "signal": term_signal,
+        "valid_utf8": _is_utf8(stdout_bytes or b""),
         "stdout": (stdout_bytes or b"").decode("utf-8", errors="replace"),
         "stderr": (stderr_bytes or b"").decode("utf-8", errors="replace"),
         "timed_out": timed_out,
@@ -740,6 +734,8 @@ class ConnectionSettings:
         target = _string_argument(arguments, "target", required=True)
         if target.startswith("-"):
             raise ValidationError("'target' must not start with '-'.")
+        if re.search(r"""[\s'"`$;&|<>(){}]""", target):
+            raise ValidationError("'target' contains whitespace or shell metacharacters.")
         port = _int_argument(arguments, "port", minimum=1, allow_zero=False)
         if port is not None and port > 65535:
             raise ValidationError("'port' must be <= 65535.")
@@ -783,6 +779,9 @@ class ConnectionSettings:
         stdin_payload: bool = False,
     ) -> list[str]:
         argv = self.build_transport_argv(ssh_binary, port_flag="-p", tty=tty)
+        if not tty:
+            # Fail fast instead of waiting for a password/passphrase prompt.
+            argv.extend(["-o", "BatchMode=yes"])
         if not tty and not stdin_payload:
             # '-n' redirects the local stdin from /dev/null and closes the
             # remote stdin channel up front. Without it the Windows OpenSSH
@@ -938,6 +937,15 @@ def _anchor_local_path(value: str, *, label: str, reject_root: bool) -> str:
     return resolved_text
 
 
+def _require_inside_local_root(path: Path, label: str) -> None:
+    """Confine transfers to SSH_MCP_LOCAL_ROOT when it is configured."""
+    if not os.environ.get(LOCAL_ROOT_ENV, "").strip():
+        return
+    root = _local_root()
+    if not path.resolve().is_relative_to(root):
+        raise ValidationError(f"{label} is outside {LOCAL_ROOT_ENV} ({root}): {path}")
+
+
 def _normalize_local_sources(paths: list[str], *, recursive: bool) -> list[str]:
     normalized: list[str] = []
     root = _local_root()
@@ -953,6 +961,13 @@ def _normalize_local_sources(paths: list[str], *, recursive: bool) -> list[str]:
             raise ValidationError(
                 f"Local source path is a directory and requires 'recursive=true': {path}"
             )
+        _require_inside_local_root(path, "Local source path")
+        if path.is_dir():
+            # scp -r follows symlinks, which could lead outside the root.
+            for folder, dirs, files in os.walk(path):
+                for entry in (Path(folder) / item for item in dirs + files):
+                    if entry.is_symlink():
+                        _require_inside_local_root(entry, "Symlink target")
         normalized.append(anchored)
     return normalized
 
@@ -960,6 +975,7 @@ def _normalize_local_sources(paths: list[str], *, recursive: bool) -> list[str]:
 def _normalize_local_destination(path: str, *, require_directory: bool = False) -> str:
     anchored = _anchor_local_path(path, label="Local destination", reject_root=False)
     destination = Path(anchored)
+    _require_inside_local_root(destination, "Local destination")
     if require_directory:
         if not destination.exists() or not destination.is_dir():
             raise ValidationError(
@@ -1032,6 +1048,12 @@ def _remote_file_error_for_exit(
         return RemoteFileError(f"Parent directory does not exist remotely for: {path}")
     if exit_code == _EXIT_NOT_DIRECTORY:
         return RemoteFileError(f"Remote path exists but is not a directory: {path}")
+    if exit_code == _EXIT_INCOMPLETE_UPLOAD:
+        return RemoteFileError(f"Upload was incomplete; the file was left unchanged: {path}")
+    if exit_code == _EXIT_NOT_OWNER:
+        return RemoteFileError(
+            f"Refusing to replace a file owned by another user (ownership would change): {path}"
+        )
     message = stderr.strip() or f"remote command exited with code {exit_code}."
     return RemoteFileError(f"Remote operation on '{path}' failed: {message}")
 
@@ -1253,26 +1275,40 @@ esac
 # or create inside a missing parent directory, mirroring the local create tool.
 _CREATE_SCRIPT = r"""
 P=$1
-if [ -e "$P" ]; then exit 24; fi
+if [ -e "$P" ] || [ -L "$P" ]; then exit 24; fi
 D=$(dirname "$P")
 if [ ! -d "$D" ]; then exit 25; fi
-cat > "$P"
+T="$D/.ssh-mcp.$$.tmp"
+(set -C; : > "$T") || exit 1
+trap 'rm -f "$T"' EXIT
+trap 'exit 1' HUP INT TERM PIPE
+cat > "$T" || exit 1
+[ "$(wc -c < "$T" | tr -d '[:space:]')" = "$2" ] || exit 27
+if ! ln "$T" "$P" 2>/dev/null; then
+  if [ -e "$P" ]; then exit 24; fi
+  mv "$T" "$P" || exit 1
+fi
 """
 
-# $1=path $2=mode('read'|'write').  Used by ssh_edit for both the initial
-# fetch and the write-back; requires the path to already exist as a regular
-# file in both directions.
+# $1=path $2=mode('read'|'write') $3=expected size (write).  Used by ssh_edit;
+# the path must already exist as a regular file.  Writes go to a temporary file
+# in the same directory which then replaces the original atomically.
 _EXISTING_FILE_SCRIPT = r"""
 P=$1
 MODE=$2
 if [ ! -e "$P" ]; then exit 21; fi
 if [ -d "$P" ]; then exit 23; fi
 if [ ! -f "$P" ]; then exit 22; fi
-if [ "$MODE" = "write" ]; then
-  cat > "$P"
-else
-  cat "$P"
-fi
+if [ "$MODE" != "write" ]; then exec cat "$P"; fi
+if [ -L "$P" ]; then P=$(readlink -f "$P") || exit 1; fi
+if [ ! -O "$P" ] && [ "$(id -u)" != 0 ]; then exit 28; fi
+T=$(mktemp "$(dirname "$P")/.ssh-mcp.XXXXXX") || exit 1
+trap 'rm -f "$T"' EXIT
+trap 'exit 1' HUP INT TERM PIPE
+cp -p "$P" "$T" || exit 1
+cat > "$T" || exit 1
+[ "$(wc -c < "$T" | tr -d '[:space:]')" = "$3" ] || exit 27
+mv -f "$T" "$P" || exit 1
 """
 
 # args: [path <flags...> -- pattern].  Prefers GNU-compatible PCRE (-P) for
@@ -2154,6 +2190,9 @@ class SshToolService:
             validated, "timeout", default=DEFAULT_EXEC_TIMEOUT_SECONDS, minimum=0.0, allow_zero=False
         )
         tty = _bool_argument(validated, "tty", default=False)
+        max_output_chars = _int_argument(
+            validated, "max_output_chars", default=DEFAULT_MAX_OUTPUT_CHARS, minimum=1, allow_zero=False
+        )
         ssh_binary = _resolve_ssh_binary(self._configured_ssh_binary)
         remote_command = build_exec_remote_command(
             command,
@@ -2163,6 +2202,8 @@ class SshToolService:
         )
         argv = connection.build_argv(ssh_binary, remote_command, tty=tty)
         result = _run_with_pty(argv, timeout=timeout) if tty else _run_without_pty(argv, timeout=timeout)
+        for stream in ("stdout", "stderr"):
+            result[stream], result[f"{stream}_truncated"] = _clip_output(result[stream], max_output_chars)
         result["ok"] = result["exit_code"] == 0 and not result["timed_out"]
         result["target"] = connection.target
         result["command"] = command
@@ -2178,9 +2219,10 @@ class SshToolService:
         destination = _string_argument(validated, "destination", required=True, strip=False)
         recursive = _bool_argument(validated, "recursive", default=False)
         preserve_times = _bool_argument(validated, "preserve_times", default=False)
-        timeout = _float_argument(validated, "timeout", default=None, minimum=0.0, allow_zero=False)
+        timeout = _float_argument(validated, "timeout", default=DEFAULT_TRANSFER_TIMEOUT_SECONDS, minimum=0.0, allow_zero=False)
         scp_binary = _resolve_scp_binary(self._configured_scp_binary)
         argv = connection.build_transport_argv(scp_binary, port_flag="-P")
+        argv[1:1] = ["-o", "BatchMode=yes"]
         if recursive:
             argv.append("-r")
         if preserve_times:
@@ -2219,11 +2261,12 @@ class SshToolService:
         compress = _bool_argument(validated, "compress", default=True)
         dry_run = _bool_argument(validated, "dry_run", default=False)
         exclude = _exclude_argument(validated)
-        timeout = _float_argument(validated, "timeout", default=None, minimum=0.0, allow_zero=False)
+        timeout = _float_argument(validated, "timeout", default=DEFAULT_TRANSFER_TIMEOUT_SECONDS, minimum=0.0, allow_zero=False)
         extra_rsync_args = _extra_rsync_args_argument(validated)
         ssh_binary = _resolve_ssh_binary(self._configured_ssh_binary)
         rsync_binary = _resolve_rsync_binary(self._configured_rsync_binary)
         ssh_transport_argv = connection.build_transport_argv(ssh_binary, port_flag="-p")
+        ssh_transport_argv[1:1] = ["-o", "BatchMode=yes"]
         argv = [rsync_binary, "-a"]
         if compress:
             argv.append("-z")
@@ -2231,6 +2274,8 @@ class SshToolService:
             argv.append("--delete")
         if dry_run:
             argv.append("--dry-run")
+        if direction == "download":
+            argv.append("--safe-links")
         for pattern in exclude:
             argv.extend(["--exclude", pattern])
         argv.extend(extra_rsync_args)
@@ -2335,7 +2380,7 @@ class SshToolService:
         timeout = _float_argument(validated, "timeout", default=None, minimum=0.0, allow_zero=False)
 
         result = self._run_remote_script(
-            connection, _CREATE_SCRIPT, [_shield_leading_dash(path)], input_text=content, timeout=timeout
+            connection, _CREATE_SCRIPT, [_shield_leading_dash(path), str(len(content.encode("utf-8")))], input_text=content, timeout=timeout
         )
         error = _remote_file_error_for_exit(
             result["exit_code"], path, timed_out=result["timed_out"], stderr=result["stderr"]
@@ -2366,12 +2411,15 @@ class SshToolService:
         if error is not None:
             raise error
 
+        if not read_result["valid_utf8"]:
+            raise RemoteFileError(f"Refusing to edit a file that is not valid UTF-8: {path}")
+
         updated_content = _apply_edits(read_result["stdout"], edits)
 
         write_result = self._run_remote_script(
             connection,
             _EXISTING_FILE_SCRIPT,
-            [shielded_path, "write"],
+            [shielded_path, "write", str(len(updated_content.encode("utf-8")))],
             input_text=updated_content,
             timeout=timeout,
         )

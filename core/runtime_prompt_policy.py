@@ -144,7 +144,7 @@ class RuntimePromptPolicyBuilder:
             "CLI only; no GUI.",
             self._build_execution_environment_line(environment),
             *location_lines,
-            f"Local time: {environment.timezone_name} ({environment.utc_offset}); date={datetime.now().strftime('%Y-%m-%d')}.",
+            f"Current date: {datetime.now().strftime('%Y-%m-%d')}.",
         ]
         current_task = compact_text(str(context.current_task or "").strip(), 240)
         if current_task:

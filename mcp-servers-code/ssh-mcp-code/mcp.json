@@ -1,54 +1,12 @@
 {
-  "context7": {
-    "type": "remote",
-    "url": "https://mcp.context7.com/mcp",
-    "transport": "http",
-    "enabled": true,
-    "policy": {
-      "read_only": true
-    }
-  },
-  "ddg-search": {
-    "command": "uvx",
-    "args": [
-      "duckduckgo-mcp-server"
-    ],
-    "transport": "stdio",
-    "enabled": false,
-    "policy": {
-      "read_only": true
-    }
-  },
   "ssh-mcp": {
     "command": "./ssh-mcp/ssh-mcp.exe",
     "args": [],
     "transport": "stdio",
     "enabled": true,
-    "cwd": "D:/py_projects/simple_ai_agent/agent+stategraph/lending",
+    "cwd": "D:/test",
     "env": {
-      "SSH_MCP_LOCAL_ROOT": "D:/py_projects/simple_ai_agent/agent+stategraph/lending"
+      "SSH_MCP_LOCAL_ROOT": "D:/test"
     }
-  },
-  "parallel-search": {
-    "type": "remote",
-    "url": "https://search.parallel.ai/mcp",
-    "transport": "http",
-    "enabled": false,
-    "policy": {
-      "read_only": true
-    }
-  },
-  "_builtin_tools": {
-    "download_file": false,
-    "list_directory": false,
-    "batch_web_search": false,
-    "fetch_content": false,
-    "crawl_site": false,
-    "run_background_process": false,
-    "safe_delete_directory": true,
-    "write_file": true,
-    "read_skills": false,
-    "stop_background_process": false,
-    "cli_exec": true
   }
 }

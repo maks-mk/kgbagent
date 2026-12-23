@@ -6,7 +6,7 @@
   "providers": [
     {
       "id": "openai",
-      "hosts": ["api.openai.com", "api.ashna.ai", "tooken.club", "anymodel.org", "api.drakezakuru.com", "api.xingchiapi.com", "turborouter.us.ci", "sub.omniai.cc", "openminds.one"],
+      "hosts": ["api.openai.com", "api.ashna.ai", "tooken.club", "anymodel.org", "api.drakezakuru.com", "api.xingchiapi.com", "turborouter.us.ci", "sub.omniai.cc", "openminds.one", "a6api666.top", "jarvisai.to"],
       "rules": [
         {
           "models": { "prefix": ["gpt-6"] },
